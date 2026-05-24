@@ -1,0 +1,51 @@
+Starting a Gradle Daemon, 1 incompatible and 2 stopped Daemons could not be reused, use --status for details
+Calculating task graph as configuration cache cannot be reused because file 'gradle.properties' has changed.
+
+> Configure project :app
+WARNING: The option setting 'android.builtInKotlin=false' is deprecated.
+The current default is 'true'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+WARNING: The option setting 'android.newDsl=false' is deprecated.
+The current default is 'true'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+w: file:///C:/Users/Village/Documents/GitHub/Solo%20Leveling/app/build.gradle.kts:8:1: 'fun Project.android(configure: Action<BaseAppModuleExtension>): Unit' is deprecated. Replaced by com.android.build.api.dsl.ApplicationExtension.
+This class is not used for the public extensions in AGP when android.newDsl=true, which is the default in AGP 9.0, and will be removed in AGP 10.0.
+e: file:///C:/Users/Village/Documents/GitHub/Solo%20Leveling/app/build.gradle.kts:43:1: None of the following candidates is applicable:
+fun DependencyHandler.kotlin(module: String, version: String? = ...): Any
+fun PluginDependenciesSpec.kotlin(module: String): PluginDependencySpec
+e: file:///C:/Users/Village/Documents/GitHub/Solo%20Leveling/app/build.gradle.kts:44:5: Unresolved reference 'jvmToolchain'.
+e: file:///C:/Users/Village/Documents/GitHub/Solo%20Leveling/app/build.gradle.kts:89:8: Argument type mismatch: actual type is 'Provider<MinimalExternalModuleDependency>', but 'Action<KaptExtension>' was expected.
+
+FAILURE: Build failed with an exception.
+
+* Where:
+Build file 'C:\Users\Village\Documents\GitHub\Solo Leveling\app\build.gradle.kts' line: 8
+
+* What went wrong:
+Script compilation errors:
+
+  Line 08: android {
+           ^ 'fun Project.android(configure: Action<BaseAppModuleExtension>): Unit' is deprecated. Replaced by com.android.build.api.dsl.ApplicationExtension.
+               This class is not used for the public extensions in AGP when android.newDsl=true, which is the default in AGP 9.0, and will be removed in AGP 10.0.
+
+  Line 43: kotlin {
+           ^ None of the following candidates is applicable:
+               fun DependencyHandler.kotlin(module: String, version: String? = ...): Any
+               fun PluginDependenciesSpec.kotlin(module: String): PluginDependencySpec
+
+  Line 44:     jvmToolchain(17)
+               ^ Unresolved reference 'jvmToolchain'.
+
+  Line 89:   kapt(libs.androidx.room.compiler)
+                  ^ Argument type mismatch: actual type is 'Provider<MinimalExternalModuleDependency>', but 'Action<KaptExtension>' was expected.
+
+4 errors
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to generate a Build Scan (Powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 51s
+Configuration cache entry stored.

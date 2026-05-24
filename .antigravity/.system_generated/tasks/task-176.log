@@ -1,0 +1,7 @@
+Successfully scheduled one-shot timer.
+Expected to fire at: 2026-05-24T17:47:32+06:00
+Prompt: Check if the emulator is online by running adb devices
+
+[2026-05-24T17:47:12+06:00] Still waiting. Remaining time: 20s
+[2026-05-24T17:47:22+06:00] Still waiting. Remaining time: 10s
+[2026-05-24T17:47:32+06:00] Timer fired.
