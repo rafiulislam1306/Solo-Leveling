@@ -61,6 +61,18 @@ interface RewardDao {
     suspend fun deleteReward(reward: RewardEntity)
 }
 
+@Dao
+interface IbadahDao {
+    @Query("SELECT * FROM ibadah_tracking WHERE date = :date LIMIT 1")
+    fun getIbadahForDateFlow(date: String): Flow<IbadahEntity?>
+
+    @Query("SELECT * FROM ibadah_tracking WHERE date = :date LIMIT 1")
+    suspend fun getIbadahForDate(date: String): IbadahEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdate(ibadah: IbadahEntity)
+}
+
 class Converters {
     @TypeConverter
     fun fromDifficulty(value: QuestDifficulty): String = value.name
@@ -75,12 +87,13 @@ class Converters {
     fun toStatType(value: String): StatType = StatType.valueOf(value)
 }
 
-@Database(entities = [CharacterStatsEntity::class, QuestEntity::class, RewardEntity::class], version = 1, exportSchema = false)
+@Database(entities = [CharacterStatsEntity::class, QuestEntity::class, RewardEntity::class, IbadahEntity::class], version = 2, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun characterStatsDao(): CharacterStatsDao
     abstract fun questDao(): QuestDao
     abstract fun rewardDao(): RewardDao
+    abstract fun ibadahDao(): IbadahDao
 
     companion object {
         @Volatile

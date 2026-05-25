@@ -46,6 +46,7 @@ import com.example.sololevelingproductivity.theme.SystemGreen
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
+import com.example.sololevelingproductivity.theme.BorderGray
 
 @Composable
 fun MainScreen(
@@ -105,6 +106,11 @@ fun MainScreen(
                     ActiveTab.QUESTS -> {
                         QuestScreen(
                             quests = state.quests,
+                            ibadahToday = state.ibadahToday,
+                            prayerTimes = state.prayerTimesFormatted,
+                            onTogglePrayer = { viewModel.togglePrayer(it) },
+                            onCompleteQada = { viewModel.completeQada() },
+                            ibadahDebt = state.stats?.ibadahDebt ?: 0,
                             onAddQuest = { name, diff, isCounter, target, stat ->
                                 viewModel.addQuest(name, diff, isCounter, target, stat)
                             },
@@ -120,6 +126,7 @@ fun MainScreen(
                         ShopScreen(
                             rewards = state.rewards,
                             userGold = state.stats?.gold ?: 0,
+                            isGoldFrozen = state.stats?.isGoldFrozen ?: false,
                             onAddReward = { name, cost ->
                                 viewModel.addReward(name, cost)
                             },

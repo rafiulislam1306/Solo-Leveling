@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.sololevelingproductivity.config.QuestDifficulty
 import com.example.sololevelingproductivity.config.StatType
+import com.example.sololevelingproductivity.data.IbadahEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.ui.components.SystemButton
 import com.example.sololevelingproductivity.ui.components.SystemCard
@@ -57,10 +58,16 @@ import com.example.sololevelingproductivity.theme.SystemGreen
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
+import com.example.sololevelingproductivity.theme.BorderGray
 
 @Composable
 fun QuestScreen(
     quests: List<QuestEntity>,
+    ibadahToday: IbadahEntity?,
+    prayerTimes: Map<String, String>,
+    onTogglePrayer: (String) -> Unit,
+    onCompleteQada: () -> Unit,
+    ibadahDebt: Int,
     onAddQuest: (String, QuestDifficulty, Boolean, Int, StatType) -> Unit,
     onDeleteQuest: (QuestEntity) -> Unit,
     onToggleQuest: (QuestEntity) -> Unit,
@@ -118,6 +125,18 @@ fun QuestScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        item {
+                            if (ibadahToday != null) {
+                                IbadahFoundationCard(
+                                    ibadahToday = ibadahToday,
+                                    prayerTimes = prayerTimes,
+                                    ibadahDebt = ibadahDebt,
+                                    onTogglePrayer = onTogglePrayer,
+                                    onCompleteQada = onCompleteQada
+                                )
+                            }
+                        }
+                        
                         items(quests) { quest ->
                             QuestItem(
                                 quest = quest,
@@ -137,6 +156,71 @@ fun QuestScreen(
                         onAddQuest(name, difficulty, isCounter, target, stat)
                         showAddDialog = false
                     }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun IbadahFoundationCard(
+    ibadahToday: IbadahEntity,
+    prayerTimes: Map<String, String>,
+    ibadahDebt: Int,
+    onTogglePrayer: (String) -> Unit,
+    onCompleteQada: () -> Unit
+) {
+    SystemCard(glowColor = SystemGold) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "LAYER 0: IBADAH FOUNDATION",
+                style = MaterialTheme.typography.titleLarge,
+                color = SystemGold
+            )
+            
+            val prayers = listOf("Fajr", "Dhuhr", "Asr", "Maghrib", "Isha")
+            val completions = listOf(
+                ibadahToday.fajrCompleted,
+                ibadahToday.dhuhrCompleted,
+                ibadahToday.asrCompleted,
+                ibadahToday.maghribCompleted,
+                ibadahToday.ishaCompleted
+            )
+            
+            prayers.forEachIndexed { index, prayer ->
+                val time = prayerTimes[prayer] ?: "--:--"
+                val isCompleted = completions[index]
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(text = prayer.uppercase(), style = MaterialTheme.typography.bodyLarge, color = if (isCompleted) SystemGreen else TextWhite)
+                        Text(text = time, style = MaterialTheme.typography.bodySmall, color = TextGray)
+                    }
+                    
+                    SystemButton(
+                        text = if (isCompleted) "COMPLETED" else "LOG",
+                        onClick = { onTogglePrayer(prayer) },
+                        glowColor = if (isCompleted) SystemGreen else SystemCyan
+                    )
+                }
+            }
+            
+            if (ibadahDebt > 0) {
+                SystemDivider(glowColor = SystemRed)
+                Text(
+                    text = "[ SYSTEM WARNING: IBADAH DEBT: $ibadahDebt ]\nGOLD EXPENDITURE FROZEN.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SystemRed
+                )
+                SystemButton(
+                    text = "LOG QADA (MAKE-UP)",
+                    onClick = onCompleteQada,
+                    glowColor = SystemGold,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -326,7 +410,7 @@ fun AddQuestDialog(
             // Stat selection
             Text("REWARD ATTRIBUTE:", style = MaterialTheme.typography.labelLarge, color = SystemCyan)
             Column {
-                StatType.values().chunked(3).forEach { rowStats ->
+                StatType.entries.chunked(3).forEach { rowStats ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         rowStats.forEach { stat ->
                             Row(verticalAlignment = Alignment.CenterVertically) {

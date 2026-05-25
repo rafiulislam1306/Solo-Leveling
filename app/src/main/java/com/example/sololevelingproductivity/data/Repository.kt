@@ -20,6 +20,10 @@ interface SystemRepository {
     suspend fun insertReward(reward: RewardEntity)
     suspend fun updateReward(reward: RewardEntity)
     suspend fun deleteReward(reward: RewardEntity)
+    
+    fun getIbadahForDateFlow(date: String): Flow<IbadahEntity?>
+    suspend fun getIbadahForDate(date: String): IbadahEntity?
+    suspend fun updateIbadah(ibadah: IbadahEntity)
 }
 
 class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
@@ -59,5 +63,17 @@ class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
 
     override suspend fun deleteReward(reward: RewardEntity) {
         db.rewardDao().deleteReward(reward)
+    }
+
+    override fun getIbadahForDateFlow(date: String): Flow<IbadahEntity?> {
+        return db.ibadahDao().getIbadahForDateFlow(date)
+    }
+
+    override suspend fun getIbadahForDate(date: String): IbadahEntity? {
+        return db.ibadahDao().getIbadahForDate(date)
+    }
+
+    override suspend fun updateIbadah(ibadah: IbadahEntity) {
+        db.ibadahDao().insertOrUpdate(ibadah)
     }
 }

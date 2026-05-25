@@ -32,6 +32,7 @@ import com.example.sololevelingproductivity.theme.SystemCyan
 import com.example.sololevelingproductivity.theme.SystemGold
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
+import com.example.sololevelingproductivity.theme.BorderGray
 
 @Composable
 fun StatusScreen(

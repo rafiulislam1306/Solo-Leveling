@@ -48,11 +48,13 @@ import com.example.sololevelingproductivity.theme.SystemGold
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
+import com.example.sololevelingproductivity.theme.BorderGray
 
 @Composable
 fun ShopScreen(
     rewards: List<RewardEntity>,
     userGold: Int,
+    isGoldFrozen: Boolean,
     onAddReward: (String, Int) -> Unit,
     onDeleteReward: (RewardEntity) -> Unit,
     onPurchaseReward: (RewardEntity) -> Unit,
@@ -105,6 +107,18 @@ fun ShopScreen(
                     }
                 }
 
+                if (isGoldFrozen) {
+                    SystemCard(glowColor = SystemRed) {
+                        Text(
+                            text = "[ SYSTEM WARNING ]\nALL GOLD PURCHASES FROZEN DUE TO IBADAH DEBT.\nCOMPLETE QADA TO UNLOCK.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = SystemRed,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
                 if (rewards.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -133,6 +147,7 @@ fun ShopScreen(
                             RewardItem(
                                 reward = reward,
                                 userGold = userGold,
+                                isGoldFrozen = isGoldFrozen,
                                 onPurchase = { onPurchaseReward(reward) },
                                 onDelete = { onDeleteReward(reward) }
                             )
@@ -158,10 +173,11 @@ fun ShopScreen(
 fun RewardItem(
     reward: RewardEntity,
     userGold: Int,
+    isGoldFrozen: Boolean,
     onPurchase: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val canAfford = userGold >= reward.goldCost
+    val canAfford = userGold >= reward.goldCost && !isGoldFrozen
 
     SystemCard(
         glowColor = if (canAfford) SystemGold else BorderGray

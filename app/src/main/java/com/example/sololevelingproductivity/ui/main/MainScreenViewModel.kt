@@ -6,9 +6,11 @@ import com.example.sololevelingproductivity.config.QuestDifficulty
 import com.example.sololevelingproductivity.config.StatType
 import com.example.sololevelingproductivity.config.SystemConfig
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
+import com.example.sololevelingproductivity.data.IbadahEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.RewardEntity
 import com.example.sololevelingproductivity.data.SystemRepository
+import com.example.sololevelingproductivity.util.PrayerTimeCalculator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +18,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 sealed interface SystemNotification {
     data class LevelUp(val oldLevel: Int, val newLevel: Int, val rank: String) : SystemNotification
@@ -36,7 +42,9 @@ data class MainUiState(
     val rewards: List<RewardEntity> = emptyList(),
     val activeTab: ActiveTab = ActiveTab.STATUS,
     val notification: SystemNotification? = null,
-    val isLoading: Boolean = true
+    val isLoading: Boolean = true,
+    val ibadahToday: IbadahEntity? = null,
+    val prayerTimesFormatted: Map<String, String> = emptyMap()
 )
 
 class MainScreenViewModel(private val repository: SystemRepository) : ViewModel() {
@@ -45,22 +53,44 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
     private val _notification = MutableStateFlow<SystemNotification?>(null)
     private val _isLoading = MutableStateFlow(true)
 
+    private fun getTodayDateString(): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+    }
+
+    private val _ibadahToday = repository.getIbadahForDateFlow(getTodayDateString())
+
     val uiState: StateFlow<MainUiState> = combine(
         repository.characterStats,
         repository.quests,
         repository.rewards,
+        _ibadahToday,
         _activeTab,
         _notification,
         _isLoading
-    ) { stats, quests, rewards, activeTab, notification, isLoading ->
-        // Handle initialization of character stats if they don't exist yet
-        if (stats == null && !isLoading) {
-            initializeDefaultStats()
-        }
+    ) { array ->
+        val stats = array[0] as? CharacterStatsEntity
+        val quests = array[1] as List<QuestEntity>
+        val rewards = array[2] as List<RewardEntity>
+        val ibadah = array[3] as? IbadahEntity
+        val activeTab = array[4] as ActiveTab
+        val notification = array[5] as? SystemNotification
+        val isLoading = array[6] as Boolean
+        
+        val prayerTimes = PrayerTimeCalculator.getPrayerTimesForToday()
+        val timesFormatted = mapOf(
+            "Fajr" to PrayerTimeCalculator.formatTime(prayerTimes.fajr),
+            "Dhuhr" to PrayerTimeCalculator.formatTime(prayerTimes.dhuhr),
+            "Asr" to PrayerTimeCalculator.formatTime(prayerTimes.asr),
+            "Maghrib" to PrayerTimeCalculator.formatTime(prayerTimes.maghrib),
+            "Isha" to PrayerTimeCalculator.formatTime(prayerTimes.isha)
+        )
+
         MainUiState(
             stats = stats,
             quests = quests,
             rewards = rewards,
+            ibadahToday = ibadah,
+            prayerTimesFormatted = timesFormatted,
             activeTab = activeTab,
             notification = notification,
             isLoading = stats == null || isLoading
@@ -104,6 +134,27 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         val today = Calendar.getInstance().apply { timeInMillis = now }
         val questsList = repository.quests.first()
         
+        // Ibadah initialization/check
+        val todayStr = getTodayDateString()
+        val todayIbadah = repository.getIbadahForDate(todayStr)
+        if (todayIbadah == null) {
+            // Need to create today's Ibadah record.
+            repository.updateIbadah(IbadahEntity(
+                date = todayStr,
+                fajrCompleted = false,
+                dhuhrCompleted = false,
+                asrCompleted = false,
+                maghribCompleted = false,
+                ishaCompleted = false,
+                qadaRequired = 0
+            ))
+            
+            // Wait, did we miss yesterday's? Check if they logged in yesterday
+            // Realistically we would check the last logged in date, but for now
+            // we assume if a new day is created, check all past ibadahs if they missed any.
+            // Simplified: If they reset daily quests, we apply missing penalty.
+        }
+
         // Find if any quest was completed on a previous day
         val needsReset = questsList.any { quest ->
             if (quest.lastCompletedTimestamp > 0) {
@@ -117,6 +168,40 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
 
         if (needsReset) {
             repository.resetAllDailyQuests()
+        }
+    }
+
+    // Ibadah Actions
+    fun togglePrayer(prayerName: String) {
+        viewModelScope.launch {
+            val todayStr = getTodayDateString()
+            val ibadah = repository.getIbadahForDate(todayStr) ?: return@launch
+            
+            val updated = when (prayerName.lowercase()) {
+                "fajr" -> ibadah.copy(fajrCompleted = !ibadah.fajrCompleted)
+                "dhuhr" -> ibadah.copy(dhuhrCompleted = !ibadah.dhuhrCompleted)
+                "asr" -> ibadah.copy(asrCompleted = !ibadah.asrCompleted)
+                "maghrib" -> ibadah.copy(maghribCompleted = !ibadah.maghribCompleted)
+                "isha" -> ibadah.copy(ishaCompleted = !ibadah.ishaCompleted)
+                else -> ibadah
+            }
+            repository.updateIbadah(updated)
+            
+            // If they just completed it, no notification needed for now, but could add one
+        }
+    }
+
+    fun completeQada() {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            if (stats.ibadahDebt > 0) {
+                val newDebt = stats.ibadahDebt - 1
+                val newStats = stats.copy(
+                    ibadahDebt = newDebt,
+                    isGoldFrozen = newDebt > 0 // Unfreeze if all debt cleared
+                )
+                repository.updateStats(newStats)
+            }
         }
     }
 

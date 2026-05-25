@@ -16,7 +16,20 @@ data class CharacterStatsEntity(
     val agi: Int,
     val intel: Int, // 'int' is a Kotlin/Java reserved keyword, so we use 'intel'
     val sen: Int,
-    val equippedTitle: String
+    val equippedTitle: String,
+    val ibadahDebt: Int = 0,
+    val isGoldFrozen: Boolean = false
+)
+
+@Entity(tableName = "ibadah_tracking")
+data class IbadahEntity(
+    @PrimaryKey val date: String, // YYYY-MM-DD
+    val fajrCompleted: Boolean,
+    val dhuhrCompleted: Boolean,
+    val asrCompleted: Boolean,
+    val maghribCompleted: Boolean,
+    val ishaCompleted: Boolean,
+    val qadaRequired: Int // Number of missed prayers needing make-up
 )
 
 @Entity(tableName = "quests")
