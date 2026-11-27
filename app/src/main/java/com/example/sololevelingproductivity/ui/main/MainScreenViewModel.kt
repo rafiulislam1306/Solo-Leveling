@@ -5,11 +5,26 @@ import androidx.lifecycle.viewModelScope
 import com.example.sololevelingproductivity.config.QuestDifficulty
 import com.example.sololevelingproductivity.config.StatType
 import com.example.sololevelingproductivity.config.SystemConfig
+import com.example.sololevelingproductivity.data.BiomarkerEntity
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
+import com.example.sololevelingproductivity.data.DailyCoreEntity
+import com.example.sololevelingproductivity.data.HunterProfileEntity
 import com.example.sololevelingproductivity.data.IbadahEntity
+import com.example.sololevelingproductivity.data.PenaltyZoneEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.RewardEntity
+import com.example.sololevelingproductivity.data.SystemHistoryEntity
 import com.example.sololevelingproductivity.data.SystemRepository
+import com.example.sololevelingproductivity.logic.ActiveStatPerks
+import com.example.sololevelingproductivity.logic.BiologicalSchedule
+import com.example.sololevelingproductivity.logic.ComputedRankAssessment
+import com.example.sololevelingproductivity.logic.CoreQuestRewardResult
+import com.example.sololevelingproductivity.logic.DailyCoreEngine
+import com.example.sololevelingproductivity.logic.HydrationPlan
+import com.example.sololevelingproductivity.logic.PenaltyEngine
+import com.example.sololevelingproductivity.logic.ProfileEngine
+import com.example.sololevelingproductivity.logic.RankAndPerksEngine
+import com.example.sololevelingproductivity.logic.SurvivalOption
 import com.example.sololevelingproductivity.util.PrayerTimeCalculator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,16 +33,28 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 sealed interface SystemNotification {
     data class LevelUp(val oldLevel: Int, val newLevel: Int, val rank: String) : SystemNotification
-    data class QuestCompleted(val questName: String, val xp: Int, val gold: Int, val statType: StatType, val statIncrease: Int) : SystemNotification
+    data class QuestCompleted(
+        val questName: String,
+        val xp: Int,
+        val gold: Int,
+        val statType: StatType,
+        val statIncrease: Int
+    ) : SystemNotification
     data class RewardPurchased(val rewardName: String, val cost: Int) : SystemNotification
+    data class IbadahEvaluated(val missedCount: Int, val totalDebt: Int) : SystemNotification
+    data class PenaltyTriggered(val failedCount: Int, val goldDeducted: Int, val senDecayed: Int) : SystemNotification
+    data class SurvivalCleared(val option: SurvivalOption, val goldRestored: Int, val senRestored: Int) : SystemNotification
+    data class VitShieldDeployed(val goldRefunded: Int, val senRestored: Int, val remainingShields: Int) : SystemNotification
 }
 
 enum class ActiveTab {
@@ -38,13 +65,52 @@ enum class ActiveTab {
 
 data class MainUiState(
     val stats: CharacterStatsEntity? = null,
+    val profile: HunterProfileEntity = HunterProfileEntity(),
     val quests: List<QuestEntity> = emptyList(),
     val rewards: List<RewardEntity> = emptyList(),
+    val ibadahToday: IbadahEntity? = null,
+    val dailyCoreToday: DailyCoreEntity? = null,
+    val penaltyZone: PenaltyZoneEntity = PenaltyEngine.createDefaultPenaltyZone(),
+    val biomarkers: BiomarkerEntity = RankAndPerksEngine.createDefaultBiomarkers(),
+    val historyLog: List<SystemHistoryEntity> = emptyList(),
+    val prayerTimesFormatted: Map<String, String> = emptyMap(),
+    val hydrationPlan: HydrationPlan = ProfileEngine.calculateHydrationPlan(ProfileEngine.DEFAULT_WEIGHT_KG),
+    val biologicalSchedule: BiologicalSchedule = ProfileEngine.calculateBiologicalSchedule(),
+    val perks: ActiveStatPerks = RankAndPerksEngine.computeActiveStatPerks(
+        CharacterStatsEntity(
+            level = SystemConfig.STARTING_LEVEL,
+            xp = SystemConfig.STARTING_XP,
+            gold = SystemConfig.STARTING_GOLD,
+            str = SystemConfig.STARTING_STAT_VAL,
+            vit = SystemConfig.STARTING_STAT_VAL,
+            agi = SystemConfig.STARTING_STAT_VAL,
+            intel = SystemConfig.STARTING_STAT_VAL,
+            sen = SystemConfig.STARTING_STAT_VAL,
+            equippedTitle = SystemConfig.STARTING_TITLE
+        )
+    ),
+    val rankAssessment: ComputedRankAssessment = RankAndPerksEngine.evaluateBiomarkerRanks(
+        RankAndPerksEngine.createDefaultBiomarkers()
+    ),
+    val isPenaltyLockoutActive: Boolean = false,
     val activeTab: ActiveTab = ActiveTab.STATUS,
     val notification: SystemNotification? = null,
-    val isLoading: Boolean = true,
-    val ibadahToday: IbadahEntity? = null,
-    val prayerTimesFormatted: Map<String, String> = emptyMap()
+    val isLoading: Boolean = true
+)
+
+private data class CoreFlowsBundle(
+    val stats: CharacterStatsEntity?,
+    val quests: List<QuestEntity>,
+    val rewards: List<RewardEntity>,
+    val ibadah: IbadahEntity?,
+    val profile: HunterProfileEntity?
+)
+
+private data class SystemModulesBundle(
+    val dailyCore: DailyCoreEntity?,
+    val penaltyZone: PenaltyZoneEntity?,
+    val biomarkers: BiomarkerEntity?,
+    val history: List<SystemHistoryEntity>
 )
 
 class MainScreenViewModel(private val repository: SystemRepository) : ViewModel() {
@@ -54,46 +120,89 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
     private val _isLoading = MutableStateFlow(true)
 
     private fun getTodayDateString(): String {
-        return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     }
 
-    private val _ibadahToday = repository.getIbadahForDateFlow(getTodayDateString())
+    private val todayStr: String = getTodayDateString()
+    private val _ibadahToday = repository.getIbadahForDateFlow(todayStr)
+    private val _dailyCoreToday = repository.getDailyCoreFlow(todayStr)
 
-    val uiState: StateFlow<MainUiState> = combine(
+    private val coreFlows = combine(
         repository.characterStats,
         repository.quests,
         repository.rewards,
         _ibadahToday,
+        repository.profile
+    ) { stats, quests, rewards, ibadah, profile ->
+        CoreFlowsBundle(stats, quests, rewards, ibadah, profile)
+    }
+
+    private val moduleFlows = combine(
+        _dailyCoreToday,
+        repository.penaltyZone,
+        repository.biomarkers,
+        repository.historyLog
+    ) { dailyCore, penaltyZone, biomarkers, history ->
+        SystemModulesBundle(dailyCore, penaltyZone, biomarkers, history)
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        coreFlows,
+        moduleFlows,
         _activeTab,
         _notification,
         _isLoading
-    ) { array ->
-        val stats = array[0] as? CharacterStatsEntity
-        val quests = array[1] as List<QuestEntity>
-        val rewards = array[2] as List<RewardEntity>
-        val ibadah = array[3] as? IbadahEntity
-        val activeTab = array[4] as ActiveTab
-        val notification = array[5] as? SystemNotification
-        val isLoading = array[6] as Boolean
-        
-        val prayerTimes = PrayerTimeCalculator.getPrayerTimesForToday()
-        val timesFormatted = mapOf(
-            "Fajr" to PrayerTimeCalculator.formatTime(prayerTimes.fajr),
-            "Dhuhr" to PrayerTimeCalculator.formatTime(prayerTimes.dhuhr),
-            "Asr" to PrayerTimeCalculator.formatTime(prayerTimes.asr),
-            "Maghrib" to PrayerTimeCalculator.formatTime(prayerTimes.maghrib),
-            "Isha" to PrayerTimeCalculator.formatTime(prayerTimes.isha)
+    ) { core, modules, activeTab, notification, isLoading ->
+        val profile = core.profile ?: HunterProfileEntity()
+        val penalty = modules.penaltyZone ?: PenaltyEngine.createDefaultPenaltyZone()
+        val biomarkers = modules.biomarkers ?: RankAndPerksEngine.createDefaultBiomarkers()
+        val lockoutActive = PenaltyEngine.isPenaltyLockoutActive(penalty, todayStr)
+
+        val timesFormatted = PrayerTimeCalculator.getFormattedPrayerTimesForToday(
+            latitude = profile.latitude,
+            longitude = profile.longitude,
+            methodName = profile.calculationMethod
         )
+        val hydration = ProfileEngine.calculateHydrationPlan(profile.weightKg)
+        val schedule = ProfileEngine.calculateBiologicalSchedule(
+            bedtimeHour = profile.bedtimeHour,
+            bedtimeMinute = profile.bedtimeMinute,
+            sleepDurationHours = profile.sleepDurationHours,
+            isPenaltyMode = lockoutActive
+        )
+        val defaultStats = CharacterStatsEntity(
+            level = SystemConfig.STARTING_LEVEL,
+            xp = SystemConfig.STARTING_XP,
+            gold = SystemConfig.STARTING_GOLD,
+            str = SystemConfig.STARTING_STAT_VAL,
+            vit = SystemConfig.STARTING_STAT_VAL,
+            agi = SystemConfig.STARTING_STAT_VAL,
+            intel = SystemConfig.STARTING_STAT_VAL,
+            sen = SystemConfig.STARTING_STAT_VAL,
+            equippedTitle = SystemConfig.STARTING_TITLE
+        )
+        val perks = RankAndPerksEngine.computeActiveStatPerks(core.stats ?: defaultStats)
+        val rankAssessment = RankAndPerksEngine.evaluateBiomarkerRanks(biomarkers)
 
         MainUiState(
-            stats = stats,
-            quests = quests,
-            rewards = rewards,
-            ibadahToday = ibadah,
+            stats = core.stats,
+            profile = profile,
+            quests = core.quests,
+            rewards = core.rewards,
+            ibadahToday = core.ibadah,
+            dailyCoreToday = modules.dailyCore,
+            penaltyZone = penalty,
+            biomarkers = biomarkers,
+            historyLog = modules.history,
             prayerTimesFormatted = timesFormatted,
+            hydrationPlan = hydration,
+            biologicalSchedule = schedule,
+            perks = perks,
+            rankAssessment = rankAssessment,
+            isPenaltyLockoutActive = lockoutActive,
             activeTab = activeTab,
             notification = notification,
-            isLoading = stats == null || isLoading
+            isLoading = core.stats == null || isLoading
         )
     }.stateIn(
         scope = viewModelScope,
@@ -103,18 +212,34 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
 
     init {
         viewModelScope.launch {
-            // Check and initialize default stats if needed
-            val current = repository.characterStats.first()
-            if (current == null) {
-                initializeDefaultStats()
-            } else {
-                checkDailyReset(current)
-            }
+            bootstrapSystemState()
             _isLoading.value = false
         }
     }
 
-    private suspend fun initializeDefaultStats() {
+    private suspend fun bootstrapSystemState() {
+        val currentStats = repository.characterStats.first() ?: initializeDefaultStats()
+        val currentProfile = repository.getProfileDirect() ?: HunterProfileEntity().also {
+            repository.updateProfile(it)
+        }
+        if (repository.getPenaltyZoneDirect() == null) {
+            repository.updatePenaltyZone(PenaltyEngine.createDefaultPenaltyZone())
+        }
+        if (repository.getBiomarkerDirect() == null) {
+            repository.updateBiomarkers(RankAndPerksEngine.createDefaultBiomarkers())
+        }
+        // Seed official [E2] presets on fresh install
+        if (repository.getAllRewardsDirect().isEmpty()) {
+            RankAndPerksEngine.createDefaultBlueprintRewards().forEach { reward ->
+                repository.insertReward(reward)
+            }
+        }
+
+        // Always run rollover & ensure today's Layer 0 Ibadah + Layer 1 Core records exist (even on first launch!)
+        evaluatePastDaysAndInitializeToday(currentStats, currentProfile)
+    }
+
+    private suspend fun initializeDefaultStats(): CharacterStatsEntity {
         val defaultStats = CharacterStatsEntity(
             level = SystemConfig.STARTING_LEVEL,
             xp = SystemConfig.STARTING_XP,
@@ -127,57 +252,243 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
             equippedTitle = SystemConfig.STARTING_TITLE
         )
         repository.updateStats(defaultStats)
+        return defaultStats
     }
 
-    private suspend fun checkDailyReset(stats: CharacterStatsEntity) {
+    private suspend fun evaluatePastDaysAndInitializeToday(
+        initialStats: CharacterStatsEntity,
+        initialProfile: HunterProfileEntity
+    ) {
+        var workingStats = initialStats
+        var workingProfile = initialProfile
+
+        // 1. Layer 0 Ibadah past-day rollover
+        val pastIbadahList = repository.getUnevaluatedPastIbadah(todayStr)
+        for (pastIbadah in pastIbadahList) {
+            val eval = PenaltyEngine.evaluateIbadahRecord(workingStats, pastIbadah)
+            workingStats = eval.stats
+            repository.updateIbadah(eval.ibadah)
+            if (eval.historyMessage.isNotBlank()) {
+                logHistory(
+                    date = pastIbadah.date,
+                    category = "IBADAH",
+                    severity = if (eval.missedCount > 0) "CRITICAL" else "INFO",
+                    message = eval.historyMessage
+                )
+            }
+        }
+
+        // 2. Layer 1 Core Quests past-day rollover & Penalty Zone activation
+        val pastCoreList = repository.getUnevaluatedPastDailyCore(todayStr)
+        for (pastCore in pastCoreList) {
+            val completedCount = DailyCoreEngine.countCompletedCoreQuests(pastCore)
+            val failedCount = 10 - completedCount
+            val (nextStepTarget, nextStepStreak) = DailyCoreEngine.advanceStepProgression(
+                currentTarget = workingProfile.stepCurrentTarget,
+                consecutiveCompletions = workingProfile.stepConsecutiveCompletions,
+                completedToday = pastCore.p2Completed
+            )
+            workingProfile = workingProfile.copy(
+                stepCurrentTarget = nextStepTarget,
+                stepConsecutiveCompletions = nextStepStreak
+            )
+            repository.updateDailyCore(pastCore.copy(evaluated = true))
+
+            if (failedCount > 0) {
+                val activation = PenaltyEngine.activatePenaltyZone(
+                    stats = workingStats,
+                    sourceDate = pastCore.date,
+                    activeDate = todayStr,
+                    failedCount = failedCount
+                )
+                workingStats = activation.stats
+                repository.updatePenaltyZone(activation.penaltyZone)
+                logHistory(
+                    date = todayStr,
+                    category = "PENALTY",
+                    severity = "CRITICAL",
+                    message = activation.historyMessage
+                )
+            } else {
+                logHistory(
+                    date = pastCore.date,
+                    category = "DAILY_CORE",
+                    severity = "INFO",
+                    message = "[LAYER 1 CLEARED: 10/10 non-negotiable survival quests completed on ${pastCore.date}.]"
+                )
+            }
+        }
+
+        if (workingStats != initialStats) {
+            repository.updateStats(workingStats)
+        }
+        if (workingProfile != initialProfile) {
+            repository.updateProfile(workingProfile)
+        }
+
+        // 3. Ensure today's Ibadah record exists
+        if (repository.getIbadahForDate(todayStr) == null) {
+            repository.updateIbadah(
+                IbadahEntity(
+                    date = todayStr,
+                    fajrCompleted = false,
+                    dhuhrCompleted = false,
+                    asrCompleted = false,
+                    maghribCompleted = false,
+                    ishaCompleted = false,
+                    qadaRequired = 0,
+                    evaluated = false
+                )
+            )
+        }
+
+        // 4. Ensure today's Layer 1 Daily Core record exists (alternating Day A/B from yesterday)
+        if (repository.getDailyCoreDirect(todayStr) == null) {
+            val prevCore = repository.getMostRecentPastDailyCore(todayStr)
+            val todayDayType = if (prevCore?.p1DayType == "A") "B" else "A"
+            repository.updateDailyCore(
+                DailyCoreEngine.createDefaultDailyCore(
+                    date = todayStr,
+                    dayType = todayDayType,
+                    targetSteps = workingProfile.stepCurrentTarget
+                )
+            )
+        }
+
+        // 5. Daily reset for custom quests completed on a previous day
         val now = System.currentTimeMillis()
-        val today = Calendar.getInstance().apply { timeInMillis = now }
+        val todayCal = Calendar.getInstance().apply { timeInMillis = now }
         val questsList = repository.quests.first()
-        
-        // Ibadah initialization/check
-        val todayStr = getTodayDateString()
-        val todayIbadah = repository.getIbadahForDate(todayStr)
-        if (todayIbadah == null) {
-            // Need to create today's Ibadah record.
-            repository.updateIbadah(IbadahEntity(
+        val needsReset = questsList.any { quest ->
+            if (quest.lastCompletedTimestamp > 0) {
+                val completedDay = Calendar.getInstance().apply { timeInMillis = quest.lastCompletedTimestamp }
+                todayCal.get(Calendar.DAY_OF_YEAR) != completedDay.get(Calendar.DAY_OF_YEAR) ||
+                    todayCal.get(Calendar.YEAR) != completedDay.get(Calendar.YEAR)
+            } else {
+                false
+            }
+        }
+        if (needsReset) {
+            repository.resetAllDailyQuests()
+        }
+    }
+
+    private suspend fun logHistory(date: String, category: String, severity: String, message: String) {
+        repository.insertHistoryEvent(
+            SystemHistoryEntity(
+                timestamp = System.currentTimeMillis(),
+                date = date,
+                category = category,
+                severity = severity,
+                message = message
+            )
+        )
+    }
+
+    private suspend fun applyCoreRewardAndNotify(
+        questName: String,
+        xpReward: Int,
+        goldReward: Int,
+        statType: StatType,
+        statIncrease: Int
+    ) {
+        val currentStats = repository.getStatsDirect() ?: return
+        val result: CoreQuestRewardResult = DailyCoreEngine.awardCustomRewards(
+            currentStats = currentStats,
+            xpReward = xpReward,
+            goldReward = goldReward,
+            statType = statType,
+            statIncrease = statIncrease
+        )
+        repository.updateStats(result.stats)
+        if (result.leveledUp) {
+            _notification.value = SystemNotification.LevelUp(
+                oldLevel = result.oldLevel,
+                newLevel = result.stats.level,
+                rank = SystemConfig.getHunterRank(result.stats.level)
+            )
+        } else {
+            _notification.value = SystemNotification.QuestCompleted(
+                questName = questName,
+                xp = result.xpGained,
+                gold = result.goldGained,
+                statType = result.statType,
+                statIncrease = result.statIncrease
+            )
+        }
+    }
+
+    // --- Profile & Calibration Actions ---
+    fun saveHunterProfile(
+        weightKg: Double,
+        activityLevel: String,
+        startingStepBaseline: Int,
+        bedtimeHour: Int,
+        bedtimeMinute: Int,
+        sleepDurationHours: Int,
+        locationLabel: String? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        calculationMethod: String? = null
+    ) {
+        viewModelScope.launch {
+            val existing = repository.getProfileDirect() ?: HunterProfileEntity()
+            val safeSteps = startingStepBaseline.coerceIn(DailyCoreEngine.STEP_BASELINE, DailyCoreEngine.STEP_CEILING)
+            val updated = existing.copy(
+                weightKg = weightKg.coerceIn(30.0, 250.0),
+                activityLevel = activityLevel,
+                startingStepBaseline = safeSteps,
+                stepCurrentTarget = max(existing.stepCurrentTarget, safeSteps),
+                bedtimeHour = bedtimeHour.coerceIn(0, 23),
+                bedtimeMinute = bedtimeMinute.coerceIn(0, 59),
+                sleepDurationHours = sleepDurationHours.coerceIn(4, 12),
+                locationLabel = locationLabel ?: existing.locationLabel,
+                latitude = latitude ?: existing.latitude,
+                longitude = longitude ?: existing.longitude,
+                calculationMethod = calculationMethod ?: existing.calculationMethod,
+                onboardingCompleted = true
+            )
+            repository.updateProfile(updated)
+            val todayCore = repository.getDailyCoreDirect(todayStr)
+            if (todayCore != null && !todayCore.p2Completed) {
+                repository.updateDailyCore(todayCore.copy(p2TargetSteps = updated.stepCurrentTarget))
+            }
+        }
+    }
+
+    fun updatePrayerLocationSettings(
+        locationLabel: String,
+        latitude: Double,
+        longitude: Double,
+        calculationMethod: String
+    ) {
+        viewModelScope.launch {
+            val existing = repository.getProfileDirect() ?: HunterProfileEntity()
+            repository.updateProfile(
+                existing.copy(
+                    locationLabel = locationLabel.ifBlank { ProfileEngine.DEFAULT_LOCATION_LABEL },
+                    latitude = latitude.coerceIn(-90.0, 90.0),
+                    longitude = longitude.coerceIn(-180.0, 180.0),
+                    calculationMethod = calculationMethod
+                )
+            )
+        }
+    }
+
+    // --- Layer 0: Ibadah Actions ---
+    fun togglePrayer(prayerName: String) {
+        viewModelScope.launch {
+            val ibadah = repository.getIbadahForDate(todayStr) ?: IbadahEntity(
                 date = todayStr,
                 fajrCompleted = false,
                 dhuhrCompleted = false,
                 asrCompleted = false,
                 maghribCompleted = false,
                 ishaCompleted = false,
-                qadaRequired = 0
-            ))
-            
-            // Wait, did we miss yesterday's? Check if they logged in yesterday
-            // Realistically we would check the last logged in date, but for now
-            // we assume if a new day is created, check all past ibadahs if they missed any.
-            // Simplified: If they reset daily quests, we apply missing penalty.
-        }
-
-        // Find if any quest was completed on a previous day
-        val needsReset = questsList.any { quest ->
-            if (quest.lastCompletedTimestamp > 0) {
-                val completedDay = Calendar.getInstance().apply { timeInMillis = quest.lastCompletedTimestamp }
-                today.get(Calendar.DAY_OF_YEAR) != completedDay.get(Calendar.DAY_OF_YEAR) ||
-                        today.get(Calendar.YEAR) != completedDay.get(Calendar.YEAR)
-            } else {
-                false
-            }
-        }
-
-        if (needsReset) {
-            repository.resetAllDailyQuests()
-        }
-    }
-
-    // Ibadah Actions
-    fun togglePrayer(prayerName: String) {
-        viewModelScope.launch {
-            val todayStr = getTodayDateString()
-            val ibadah = repository.getIbadahForDate(todayStr) ?: return@launch
-            
-            val updated = when (prayerName.lowercase()) {
+                qadaRequired = 0,
+                evaluated = false
+            )
+            val updated = when (prayerName.lowercase(Locale.US)) {
                 "fajr" -> ibadah.copy(fajrCompleted = !ibadah.fajrCompleted)
                 "dhuhr" -> ibadah.copy(dhuhrCompleted = !ibadah.dhuhrCompleted)
                 "asr" -> ibadah.copy(asrCompleted = !ibadah.asrCompleted)
@@ -186,8 +497,30 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
                 else -> ibadah
             }
             repository.updateIbadah(updated)
-            
-            // If they just completed it, no notification needed for now, but could add one
+        }
+    }
+
+    fun finalizeIbadahToday() {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            val ibadah = repository.getIbadahForDate(todayStr) ?: return@launch
+            if (ibadah.evaluated) return@launch
+
+            val eval = PenaltyEngine.evaluateIbadahRecord(stats, ibadah)
+            repository.updateStats(eval.stats)
+            repository.updateIbadah(eval.ibadah)
+            if (eval.historyMessage.isNotBlank()) {
+                logHistory(
+                    date = todayStr,
+                    category = "IBADAH",
+                    severity = if (eval.missedCount > 0) "CRITICAL" else "INFO",
+                    message = eval.historyMessage
+                )
+            }
+            _notification.value = SystemNotification.IbadahEvaluated(
+                missedCount = eval.missedCount,
+                totalDebt = eval.stats.ibadahDebt
+            )
         }
     }
 
@@ -198,13 +531,392 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
                 val newDebt = stats.ibadahDebt - 1
                 val newStats = stats.copy(
                     ibadahDebt = newDebt,
-                    isGoldFrozen = newDebt > 0 // Unfreeze if all debt cleared
+                    isGoldFrozen = newDebt > 0
                 )
                 repository.updateStats(newStats)
             }
         }
     }
 
+    // --- Layer 1: Non-Negotiable Core Quests [Q] ---
+    private suspend fun getOrCreateTodayCore(): DailyCoreEntity {
+        return repository.getDailyCoreDirect(todayStr) ?: DailyCoreEngine.createDefaultDailyCore(
+            date = todayStr,
+            targetSteps = repository.getProfileDirect()?.stepCurrentTarget ?: DailyCoreEngine.STEP_BASELINE
+        ).also { repository.updateDailyCore(it) }
+    }
+
+    fun setSunlightSkyCondition(skyCondition: String) {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            repository.updateDailyCore(record.copy(c1SkyCondition = skyCondition))
+        }
+    }
+
+    fun logSunlightMinutes(deltaMinutes: Int) {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            if (record.c1Completed) return@launch
+            val target = DailyCoreEngine.getSunlightTargetMinutes(record.c1SkyCondition)
+            val nextMinutes = (record.c1MinutesLogged + deltaMinutes).coerceIn(0, target)
+            val completed = nextMinutes >= target
+            repository.updateDailyCore(record.copy(c1MinutesLogged = nextMinutes, c1Completed = completed))
+            if (completed) {
+                applyCoreRewardAndNotify("[C1] Morning Sunlight ($target min)", 15, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.VIT, 1)
+            }
+        }
+    }
+
+    fun logHydrationWater(deltaMl: Int) {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            val profile = repository.getProfileDirect() ?: HunterProfileEntity()
+            val hydration = ProfileEngine.calculateHydrationPlan(profile.weightKg)
+            val nextWater = max(0, record.c2WaterLoggedMl + deltaMl)
+            val nowCompleted = !record.c2Completed && nextWater >= hydration.morningTargetMl && record.c2SaltLogged
+            repository.updateDailyCore(
+                record.copy(
+                    c2WaterLoggedMl = nextWater,
+                    c2Completed = record.c2Completed || nowCompleted
+                )
+            )
+            if (nowCompleted) {
+                applyCoreRewardAndNotify("[C2] Morning Hydration + Mineral Salt", 15, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.VIT, 1)
+            }
+        }
+    }
+
+    fun toggleHydrationSalt() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            val profile = repository.getProfileDirect() ?: HunterProfileEntity()
+            val hydration = ProfileEngine.calculateHydrationPlan(profile.weightKg)
+            val nextSalt = !record.c2SaltLogged
+            val nowCompleted = !record.c2Completed && record.c2WaterLoggedMl >= hydration.morningTargetMl && nextSalt
+            repository.updateDailyCore(
+                record.copy(
+                    c2SaltLogged = nextSalt,
+                    c2Completed = record.c2Completed || nowCompleted
+                )
+            )
+            if (nowCompleted) {
+                applyCoreRewardAndNotify("[C2] Morning Hydration + Mineral Salt", 15, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.VIT, 1)
+            }
+        }
+    }
+
+    fun logEarlyCaffeineViolation() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            if (record.c3Completed) return@launch
+            repository.updateDailyCore(record.copy(c3EarlyCaffeineLogged = true))
+        }
+    }
+
+    fun completeCaffeineBuffer() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            if (record.c3Completed || record.c3EarlyCaffeineLogged) return@launch
+            repository.updateDailyCore(record.copy(c3Completed = true))
+            applyCoreRewardAndNotify("[C3] 90-Min Caffeine Buffer", 15, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.VIT, 1)
+        }
+    }
+
+    fun toggleCalisthenicsDayType() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            if (record.p1Completed) return@launch
+            val nextType = if (record.p1DayType == "A") "B" else "A"
+            repository.updateDailyCore(record.copy(p1DayType = nextType))
+        }
+    }
+
+    fun toggleCalisthenicsSet(setNumber: Int) {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            if (record.p1Completed) return@launch
+            val updatedSets = when (setNumber) {
+                1 -> record.copy(p1Set1Done = !record.p1Set1Done)
+                2 -> record.copy(p1Set2Done = !record.p1Set2Done)
+                3 -> record.copy(p1Set3Done = !record.p1Set3Done)
+                else -> record
+            }
+            val allDone = updatedSets.p1Set1Done && updatedSets.p1Set2Done && updatedSets.p1Set3Done
+            repository.updateDailyCore(updatedSets.copy(p1Completed = allDone))
+            if (allDone) {
+                applyCoreRewardAndNotify(
+                    "[P1] Progressive Calisthenics (Day ${updatedSets.p1DayType})",
+                    30,
+                    DailyCoreEngine.DAILY_QUEST_GOLD,
+                    StatType.STR,
+                    2
+                )
+            }
+        }
+    }
+
+    fun addSteps(deltaSteps: Int, isSedentaryBreak: Boolean = false) {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            val nextSteps = max(0, record.p2StepsLogged + deltaSteps)
+            val nextBreaks = if (isSedentaryBreak) record.p2SedentaryBreaks + 1 else record.p2SedentaryBreaks
+            val nowCompleted = !record.p2Completed && nextSteps >= record.p2TargetSteps
+            repository.updateDailyCore(
+                record.copy(
+                    p2StepsLogged = nextSteps,
+                    p2SedentaryBreaks = nextBreaks,
+                    p2Completed = record.p2Completed || nowCompleted
+                )
+            )
+            if (nowCompleted) {
+                applyCoreRewardAndNotify(
+                    "[P2] Dynamic Steps (${record.p2TargetSteps} steps)",
+                    25,
+                    DailyCoreEngine.DAILY_QUEST_GOLD,
+                    StatType.AGI,
+                    2
+                )
+            }
+        }
+    }
+
+    fun completeDeepRaid(focusedMinutes: Int = DailyCoreEngine.DEEP_RAID_MINUTES) {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            val record = getOrCreateTodayCore()
+            val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+            val safeMinutes = max(5, focusedMinutes)
+            val focusGold = DailyCoreEngine.calculateDeepRaidFocusGold(safeMinutes, perks.intFocusMultiplier)
+
+            val goldAward = if (record.f1Completed) focusGold else (DailyCoreEngine.DAILY_QUEST_GOLD + focusGold)
+            val xpAward = if (record.f1Completed) {
+                (max(5, safeMinutes / 3) * perks.intFocusMultiplier).roundToInt()
+            } else {
+                (DailyCoreEngine.DEEP_RAID_XP * perks.intFocusMultiplier).roundToInt()
+            }
+            val statInc = if (record.f1Completed) 1 else DailyCoreEngine.DEEP_RAID_STAT
+
+            repository.updateDailyCore(
+                record.copy(
+                    f1FocusedMinutes = record.f1FocusedMinutes + safeMinutes,
+                    f1GoldMinted = record.f1GoldMinted + focusGold,
+                    f1Completed = true
+                )
+            )
+
+            // Auto-update [R3] Cognitive bestFocusMinutes biomarker
+            val bio = repository.getBiomarkerDirect() ?: RankAndPerksEngine.createDefaultBiomarkers()
+            if (safeMinutes > bio.bestFocusMinutes) {
+                repository.updateBiomarkers(
+                    bio.copy(bestFocusMinutes = safeMinutes, lastUpdatedDate = todayStr)
+                )
+            }
+
+            applyCoreRewardAndNotify(
+                "[F1] Deep Raid (${safeMinutes}m • ${perks.intFocusMultiplier}x INT)",
+                xpAward,
+                goldAward,
+                StatType.INT,
+                statInc
+            )
+        }
+    }
+
+    fun logDeepRaidBailout(elapsedMinutes: Int, reason: String) {
+        viewModelScope.launch {
+            val cleanReason = reason.trim().ifBlank { "Emergency interrupt" }
+            logHistory(
+                date = todayStr,
+                category = "BAILOUT",
+                severity = "WARNING",
+                message = "[F1 DEEP RAID BAILOUT at ${elapsedMinutes}m]: $cleanReason"
+            )
+        }
+    }
+
+    fun completeMorningBoot() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            if (record.f2Completed) return@launch
+            repository.updateDailyCore(record.copy(f2Completed = true))
+            applyCoreRewardAndNotify("[F2] Morning Boot Sequence", 20, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.SEN, 1)
+        }
+    }
+
+    fun toggleWarmLightAndCompleteR1() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            val nextWarm = !record.r1WarmFilterOn
+            val nowCompleted = !record.r1Completed && nextWarm
+            repository.updateDailyCore(
+                record.copy(
+                    r1WarmFilterOn = nextWarm,
+                    r1Completed = record.r1Completed || nowCompleted
+                )
+            )
+            if (nowCompleted) {
+                applyCoreRewardAndNotify("[R1] Circadian Warm Lighting (-90m)", 15, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.VIT, 1)
+            }
+        }
+    }
+
+    fun saveBrainDumpAndCompleteR2(note: String) {
+        viewModelScope.launch {
+            val trimmed = note.trim()
+            if (trimmed.isEmpty()) return@launch
+            val record = getOrCreateTodayCore()
+            val nowCompleted = !record.r2Completed
+            repository.updateDailyCore(record.copy(r2BrainDumpNote = trimmed, r2Completed = true))
+            if (nowCompleted) {
+                applyCoreRewardAndNotify("[R2] Cognitive Offload Brain-Dump", 15, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.SEN, 1)
+            }
+        }
+    }
+
+    fun toggleNightDetoxGrayscale() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            val nextGray = !record.r3GrayscaleActive
+            val nowCompleted = !record.r3Completed && nextGray && record.r3PcShutdownVerified
+            repository.updateDailyCore(
+                record.copy(
+                    r3GrayscaleActive = nextGray,
+                    r3Completed = record.r3Completed || nowCompleted
+                )
+            )
+            if (nowCompleted) {
+                applyCoreRewardAndNotify("[R3] Night Detox & 10:16 PM Lockout", 25, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.VIT, 2)
+            }
+        }
+    }
+
+    fun toggleNightDetoxPcShutdown() {
+        viewModelScope.launch {
+            val record = getOrCreateTodayCore()
+            val nextShutdown = !record.r3PcShutdownVerified
+            val nowCompleted = !record.r3Completed && record.r3GrayscaleActive && nextShutdown
+            repository.updateDailyCore(
+                record.copy(
+                    r3PcShutdownVerified = nextShutdown,
+                    r3Completed = record.r3Completed || nowCompleted
+                )
+            )
+            if (nowCompleted) {
+                applyCoreRewardAndNotify("[R3] Night Detox & 10:16 PM Lockout", 25, DailyCoreEngine.DAILY_QUEST_GOLD, StatType.VIT, 2)
+            }
+        }
+    }
+
+    fun finalizeDailyCoreToday() {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            val record = getOrCreateTodayCore()
+            if (record.evaluated) return@launch
+            val completedCount = DailyCoreEngine.countCompletedCoreQuests(record)
+            val failedCount = 10 - completedCount
+
+            repository.updateDailyCore(record.copy(evaluated = true))
+
+            val profile = repository.getProfileDirect() ?: HunterProfileEntity()
+            val (nextTarget, nextStreak) = DailyCoreEngine.advanceStepProgression(
+                currentTarget = profile.stepCurrentTarget,
+                consecutiveCompletions = profile.stepConsecutiveCompletions,
+                completedToday = record.p2Completed
+            )
+            repository.updateProfile(
+                profile.copy(stepCurrentTarget = nextTarget, stepConsecutiveCompletions = nextStreak)
+            )
+
+            if (failedCount > 0) {
+                val activation = PenaltyEngine.activatePenaltyZone(
+                    stats = stats,
+                    sourceDate = todayStr,
+                    activeDate = todayStr,
+                    failedCount = failedCount
+                )
+                repository.updateStats(activation.stats)
+                repository.updatePenaltyZone(activation.penaltyZone)
+                logHistory(todayStr, "PENALTY", "CRITICAL", activation.historyMessage)
+                _notification.value = SystemNotification.PenaltyTriggered(
+                    failedCount = failedCount,
+                    goldDeducted = PenaltyEngine.GOLD_DEDUCTION,
+                    senDecayed = activation.penaltyZone.decayedSen
+                )
+            } else {
+                logHistory(
+                    todayStr,
+                    "DAILY_CORE",
+                    "INFO",
+                    "[LAYER 1 CLEARED: 10/10 non-negotiable survival quests completed on $todayStr.]"
+                )
+            }
+        }
+    }
+
+    // --- Layer 3: Penalty Zone & Survival Quest Actions ---
+    fun addSurvivalSquats(delta: Int) {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            val penalty = repository.getPenaltyZoneDirect() ?: return@launch
+            val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+            val updated = PenaltyEngine.updateSurvivalSquats(penalty, delta, perks.survivalSquatTarget)
+            repository.updatePenaltyZone(updated)
+        }
+    }
+
+    fun completeSurvivalQuest(option: SurvivalOption) {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            val penalty = repository.getPenaltyZoneDirect() ?: return@launch
+            val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+            val result = PenaltyEngine.completeSurvivalQuest(stats, penalty, option, perks.survivalSquatTarget)
+                ?: return@launch
+            repository.updateStats(result.stats)
+            repository.updatePenaltyZone(result.penaltyZone)
+            logHistory(todayStr, "PENALTY", "INFO", result.historyMessage)
+            _notification.value = SystemNotification.SurvivalCleared(
+                option = option,
+                goldRestored = result.goldRestored,
+                senRestored = result.senRestored
+            )
+        }
+    }
+
+    fun deployVitStreakShield() {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            val penalty = repository.getPenaltyZoneDirect() ?: return@launch
+            val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+            val result = PenaltyEngine.deployVitStreakShield(stats, penalty, perks.vitAvailableShields)
+                ?: return@launch
+            repository.updateStats(result.stats)
+            repository.updatePenaltyZone(result.penaltyZone)
+            logHistory(todayStr, "PENALTY", "INFO", result.historyMessage)
+            _notification.value = SystemNotification.VitShieldDeployed(
+                goldRefunded = result.goldRefunded,
+                senRestored = result.senRestored,
+                remainingShields = result.remainingShields
+            )
+        }
+    }
+
+    // --- Biomarker Assessment [R] ---
+    fun saveBiomarkers(rhrBpm: Int?, vo2Max: Int?, maxPlankSeconds: Int?, bestFocusMinutes: Int) {
+        viewModelScope.launch {
+            repository.updateBiomarkers(
+                BiomarkerEntity(
+                    id = 1,
+                    restingHeartRateBpm = rhrBpm?.takeIf { it > 0 },
+                    vo2Max = vo2Max?.takeIf { it > 0 },
+                    maxPlankSeconds = maxPlankSeconds?.takeIf { it > 0 },
+                    bestFocusMinutes = max(0, bestFocusMinutes),
+                    lastUpdatedDate = todayStr
+                )
+            )
+        }
+    }
+
+    // --- Navigation & Notifications ---
     fun selectTab(tab: ActiveTab) {
         _activeTab.value = tab
     }
@@ -213,7 +925,7 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         _notification.value = null
     }
 
-    // Quest Actions
+    // --- Layer 2: Custom Quest Actions ---
     fun addQuest(name: String, difficulty: QuestDifficulty, isCounter: Boolean, targetValue: Int, associatedStat: StatType) {
         viewModelScope.launch {
             repository.insertQuest(
@@ -221,7 +933,7 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
                     name = name,
                     difficulty = difficulty,
                     isCounter = isCounter,
-                    targetValue = if (isCounter) targetValue else 1,
+                    targetValue = if (isCounter) max(1, targetValue) else 1,
                     currentValue = 0,
                     associatedStat = associatedStat,
                     isCompleted = false,
@@ -268,69 +980,23 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
     }
 
     private suspend fun awardRewards(difficulty: QuestDifficulty, stat: StatType, questName: String) {
-        val currentStats = repository.getStatsDirect() ?: return
         val scheme = SystemConfig.DIFFICULTY_REWARDS[difficulty] ?: return
-
-        var newXp = currentStats.xp + scheme.xpReward
-        var newLevel = currentStats.level
-        var leveledUp = false
-
-        // Check level ups
-        var xpNeeded = SystemConfig.getXpRequiredForLevel(newLevel)
-        while (newXp >= xpNeeded) {
-            newXp -= xpNeeded
-            newLevel++
-            leveledUp = true
-            xpNeeded = SystemConfig.getXpRequiredForLevel(newLevel)
-        }
-
-        // Stat updates (Associated stat + Level-up overall status bonus of +1 to all stats)
-        val overallBonus = if (leveledUp) (newLevel - currentStats.level) else 0
-        
-        val newStr = currentStats.str + (if (stat == StatType.STR) scheme.statIncrease else 0) + overallBonus
-        val newVit = currentStats.vit + (if (stat == StatType.VIT) scheme.statIncrease else 0) + overallBonus
-        val newAgi = currentStats.agi + (if (stat == StatType.AGI) scheme.statIncrease else 0) + overallBonus
-        val newIntel = currentStats.intel + (if (stat == StatType.INT) scheme.statIncrease else 0) + overallBonus
-        val newSen = currentStats.sen + (if (stat == StatType.SEN) scheme.statIncrease else 0) + overallBonus
-
-        val updatedStats = currentStats.copy(
-            level = newLevel,
-            xp = newXp,
-            gold = currentStats.gold + scheme.goldReward,
-            str = newStr,
-            vit = newVit,
-            agi = newAgi,
-            intel = newIntel,
-            sen = newSen
+        applyCoreRewardAndNotify(
+            questName = questName,
+            xpReward = scheme.xpReward,
+            goldReward = scheme.goldReward,
+            statType = stat,
+            statIncrease = scheme.statIncrease
         )
-
-        repository.updateStats(updatedStats)
-
-        // Queue notifications
-        if (leveledUp) {
-            _notification.value = SystemNotification.LevelUp(
-                oldLevel = currentStats.level,
-                newLevel = newLevel,
-                rank = SystemConfig.getHunterRank(newLevel)
-            )
-        } else {
-            _notification.value = SystemNotification.QuestCompleted(
-                questName = questName,
-                xp = scheme.xpReward,
-                gold = scheme.goldReward,
-                statType = stat,
-                statIncrease = scheme.statIncrease
-            )
-        }
     }
 
-    // Shop Actions
+    // --- Dopamine Exchange Store [E] Actions ---
     fun addReward(name: String, goldCost: Int) {
         viewModelScope.launch {
             repository.insertReward(
                 RewardEntity(
                     name = name,
-                    goldCost = goldCost,
+                    goldCost = max(1, goldCost),
                     purchaseCount = 0
                 )
             )
@@ -343,22 +1009,51 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         }
     }
 
+    fun loadBlueprintStorePresets() {
+        viewModelScope.launch {
+            val existing = repository.getAllRewardsDirect()
+            val missing = RankAndPerksEngine.getMissingBlueprintPresets(existing)
+            missing.forEach { preset ->
+                repository.insertReward(preset)
+            }
+        }
+    }
+
+    fun useFreeDistractionMinutes(minutes: Int) {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            if (stats.isGoldFrozen || stats.gold < 0) return@launch
+            val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+            val record = getOrCreateTodayCore()
+            val nextUsed = min(
+                perks.senFreeDistractionMinutesPerDay,
+                record.freeDistractionMinutesUsed + max(0, minutes)
+            )
+            repository.updateDailyCore(record.copy(freeDistractionMinutesUsed = nextUsed))
+        }
+    }
+
     fun purchaseReward(reward: RewardEntity) {
         viewModelScope.launch {
             val stats = repository.getStatsDirect() ?: return@launch
-            if (stats.gold >= reward.goldCost) {
-                // Deduct Gold
-                val updatedStats = stats.copy(gold = stats.gold - reward.goldCost)
+            // Fix pre-existing bug: enforce both Ibadah Gold freeze AND Gold Debt (< 0) lock
+            if (stats.isGoldFrozen || stats.gold < 0) return@launch
+
+            val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+            val effectiveCost = RankAndPerksEngine.calculateDiscountedRewardCost(
+                baseCost = reward.goldCost,
+                senDiscountPercent = perks.senGoldTaxDiscountPercent
+            )
+            if (stats.gold >= effectiveCost) {
+                val updatedStats = stats.copy(gold = stats.gold - effectiveCost)
                 repository.updateStats(updatedStats)
 
-                // Update Reward count
                 val updatedReward = reward.copy(purchaseCount = reward.purchaseCount + 1)
                 repository.updateReward(updatedReward)
 
-                // Notification
                 _notification.value = SystemNotification.RewardPurchased(
                     rewardName = reward.name,
-                    cost = reward.goldCost
+                    cost = effectiveCost
                 )
             }
         }

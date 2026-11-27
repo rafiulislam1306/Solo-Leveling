@@ -1,22 +1,185 @@
 package com.example.sololevelingproductivity.ui.main
 
+import com.example.sololevelingproductivity.config.SystemConfig
+import com.example.sololevelingproductivity.data.BiomarkerEntity
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
+import com.example.sololevelingproductivity.data.DailyCoreEntity
+import com.example.sololevelingproductivity.data.HunterProfileEntity
+import com.example.sololevelingproductivity.data.IbadahEntity
+import com.example.sololevelingproductivity.data.PenaltyZoneEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.RewardEntity
+import com.example.sololevelingproductivity.data.SystemHistoryEntity
 import com.example.sololevelingproductivity.data.SystemRepository
+import com.example.sololevelingproductivity.logic.DailyCoreEngine
+import com.example.sololevelingproductivity.logic.PenaltyEngine
+import com.example.sololevelingproductivity.logic.ProfileEngine
+import com.example.sololevelingproductivity.logic.RankAndPerksEngine
+import com.example.sololevelingproductivity.logic.SurvivalOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainScreenViewModelTest {
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
     @Test
-    fun uiState_initialization() = runTest {
+    fun uiState_initializesDefaultsIbadahDailyCoreAndBlueprintPresetsOnFirstLaunch() = runTest {
         val fakeRepository = FakeSystemRepository()
         val viewModel = MainScreenViewModel(fakeRepository)
-        // Verify initial state is set
-        assertEquals(viewModel.uiState.value.activeTab, ActiveTab.STATUS)
+        advanceUntilIdle()
+
+        assertEquals(ActiveTab.STATUS, viewModel.uiState.value.activeTab)
+        assertNotNull(fakeRepository.getStatsDirect())
+        assertNotNull(fakeRepository.getProfileDirect())
+        assertTrue(fakeRepository.getAllRewardsDirect().size == 4)
+        assertTrue(fakeRepository.ibadahCount() >= 1)
+        assertTrue(fakeRepository.dailyCoreCount() >= 1)
+    }
+
+    @Test
+    fun purchaseReward_blocksWhenGoldFrozenOrInGoldDebtAndAppliesSenDiscount() = runTest {
+        val fakeRepository = FakeSystemRepository()
+        val viewModel = MainScreenViewModel(fakeRepository)
+        advanceUntilIdle()
+
+        val gamingReward = fakeRepository.getAllRewardsDirect().first { it.presetCode == "E2-Gaming" }
+        assertEquals(50, gamingReward.goldCost)
+
+        // 1. Frozen due to Ibadah Debt -> purchase must be rejected even with 100G
+        val baseStats = fakeRepository.getStatsDirect()!!
+        fakeRepository.updateStats(baseStats.copy(gold = 100, ibadahDebt = 1, isGoldFrozen = true))
+        viewModel.purchaseReward(gamingReward)
+        advanceUntilIdle()
+        assertEquals(100, fakeRepository.getStatsDirect()!!.gold)
+
+        // 2. Unfrozen with SEN 20 (-20% discount -> 50G becomes 40G)
+        fakeRepository.updateStats(baseStats.copy(gold = 45, sen = 20, ibadahDebt = 0, isGoldFrozen = false))
+        viewModel.purchaseReward(gamingReward)
+        advanceUntilIdle()
+        assertEquals(5, fakeRepository.getStatsDirect()!!.gold)
+        assertEquals(1, fakeRepository.getAllRewardsDirect().first { it.id == gamingReward.id }.purchaseCount)
+    }
+
+    @Test
+    fun profileEngine_matchesExactBlueprintHydrationAndCircadianSchedule() {
+        val hydration = ProfileEngine.calculateHydrationPlan(70.0)
+        assertEquals(2450, hydration.totalDailyMl)
+        assertEquals(490, hydration.morningTargetMl)
+
+        val normal = ProfileEngine.calculateBiologicalSchedule(23, 0, 5, isPenaltyMode = false)
+        assertEquals("11:00 PM", normal.bedtime)
+        assertEquals("04:00 AM", normal.wakeUp)
+        assertEquals("05:30 AM", normal.caffeineBufferEnd)
+        assertEquals("06:00 AM", normal.morningBootEnd)
+        assertEquals(2, normal.morningBootHours)
+        assertEquals("09:30 PM", normal.warmLightStart)
+        assertEquals("10:15 PM", normal.shutdownCurfew)
+        assertEquals("10:16 PM", normal.pcLockout)
+
+        val penalty = ProfileEngine.calculateBiologicalSchedule(23, 0, 5, isPenaltyMode = true)
+        assertEquals("07:00 AM", penalty.morningBootEnd)
+        assertEquals(3, penalty.morningBootHours)
+    }
+
+    @Test
+    fun dailyCoreEngine_scalesCalisthenicsStepsAndDeepRaidGold() {
+        val dayA = DailyCoreEngine.getCalisthenicsPlan("A", 13) // +3 STR above 10
+        assertEquals(18, dayA[0].targetPerSet) // 15 + 3 Air Squats
+        assertEquals(13, dayA[1].targetPerSet) // 10 + 3 Pushups
+
+        val (targetAfter3, streakAfter3) = DailyCoreEngine.advanceStepProgression(5000, 2, true)
+        assertEquals(5500, targetAfter3)
+        assertEquals(0, streakAfter3)
+
+        assertEquals(18, DailyCoreEngine.calculateDeepRaidFocusGold(90, 1.0))
+        assertEquals(27, DailyCoreEngine.calculateDeepRaidFocusGold(90, 1.5))
+    }
+
+    @Test
+    fun penaltyAndRankEngines_enforcesSanctionsSurvivalVitShieldAndBiomarkerRanks() {
+        val stats = CharacterStatsEntity(
+            level = 1,
+            xp = 0,
+            gold = 10,
+            str = 15, // -10 squats -> 90 target
+            vit = 20, // 2 VIT Streak Shields
+            agi = 10,
+            intel = 20, // 1.5x INT focus multiplier
+            sen = 15, // -10% Store tax
+            equippedTitle = SystemConfig.STARTING_TITLE
+        )
+        val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+        assertEquals(90, perks.survivalSquatTarget)
+        assertEquals(2, perks.vitAvailableShields)
+        assertEquals(1.5, perks.intFocusMultiplier, 0.001)
+        assertEquals(10, perks.senGoldTaxDiscountPercent)
+
+        // Activate Penalty Zone: -50G -> -40G debt, -1 SEN
+        val activated = PenaltyEngine.activatePenaltyZone(stats, "2026-11-26", "2026-11-27", 3)
+        assertEquals(-40, activated.stats.gold)
+        assertEquals(14, activated.stats.sen)
+        assertTrue(activated.penaltyZone.isActive)
+
+        // Complete Survival Quest: wipes +30G (-10G), restores +1 SEN, lifts lockout
+        val cleared = PenaltyEngine.completeSurvivalQuest(
+            activated.stats,
+            activated.penaltyZone,
+            SurvivalOption.SQUATS,
+            perks.survivalSquatTarget
+        )!!
+        assertEquals(-10, cleared.stats.gold)
+        assertEquals(15, cleared.stats.sen)
+        assertFalse(cleared.penaltyZone.isActive)
+
+        // VIT Streak Shield absorbs Penalty Zone completely
+        val shielded = PenaltyEngine.deployVitStreakShield(
+            activated.stats,
+            activated.penaltyZone,
+            perks.vitAvailableShields
+        )!!
+        assertEquals(10, shielded.stats.gold)
+        assertEquals(15, shielded.stats.sen)
+        assertEquals(1, shielded.stats.vitShieldsUsed)
+        assertFalse(shielded.penaltyZone.isActive)
+
+        // Biomarker ranks [R2] & [R3]
+        val assessment = RankAndPerksEngine.evaluateBiomarkerRanks(
+            BiomarkerEntity(
+                restingHeartRateBpm = 48,
+                vo2Max = 58,
+                maxPlankSeconds = 310,
+                bestFocusMinutes = 90
+            )
+        )
+        assertEquals("S-Rank", assessment.physicalRank)
+        assertEquals("S-Rank", assessment.cognitiveRank)
+        assertEquals("S-Rank", assessment.overallBiomarkerRank)
     }
 }
 
@@ -24,22 +187,111 @@ private class FakeSystemRepository : SystemRepository {
     private val _stats = MutableStateFlow<CharacterStatsEntity?>(null)
     private val _quests = MutableStateFlow<List<QuestEntity>>(emptyList())
     private val _rewards = MutableStateFlow<List<RewardEntity>>(emptyList())
+    private val _profile = MutableStateFlow<HunterProfileEntity?>(null)
+    private val _penaltyZone = MutableStateFlow<PenaltyZoneEntity?>(null)
+    private val _biomarkers = MutableStateFlow<BiomarkerEntity?>(null)
+    private val _history = MutableStateFlow<List<SystemHistoryEntity>>(emptyList())
+    private val _ibadahMap = MutableStateFlow<Map<String, IbadahEntity>>(emptyMap())
+    private val _dailyCoreMap = MutableStateFlow<Map<String, DailyCoreEntity>>(emptyMap())
+    private var nextQuestId = 1
+    private var nextRewardId = 1
+    private var nextHistoryId = 1
 
     override val characterStats: Flow<CharacterStatsEntity?> = _stats
     override val quests: Flow<List<QuestEntity>> = _quests
     override val rewards: Flow<List<RewardEntity>> = _rewards
+    override val profile: Flow<HunterProfileEntity?> = _profile
+    override val penaltyZone: Flow<PenaltyZoneEntity?> = _penaltyZone
+    override val biomarkers: Flow<BiomarkerEntity?> = _biomarkers
+    override val historyLog: Flow<List<SystemHistoryEntity>> = _history
+
+    fun ibadahCount(): Int = _ibadahMap.value.size
+    fun dailyCoreCount(): Int = _dailyCoreMap.value.size
 
     override suspend fun getStatsDirect(): CharacterStatsEntity? = _stats.value
     override suspend fun updateStats(stats: CharacterStatsEntity) {
         _stats.value = stats
     }
-    
-    override suspend fun insertQuest(quest: QuestEntity) {}
-    override suspend fun updateQuest(quest: QuestEntity) {}
-    override suspend fun deleteQuest(quest: QuestEntity) {}
-    override suspend fun resetAllDailyQuests() {}
-    
-    override suspend fun insertReward(reward: RewardEntity) {}
-    override suspend fun updateReward(reward: RewardEntity) {}
-    override suspend fun deleteReward(reward: RewardEntity) {}
+
+    override suspend fun insertQuest(quest: QuestEntity) {
+        val withId = if (quest.id == 0) quest.copy(id = nextQuestId++) else quest
+        _quests.value = _quests.value + withId
+    }
+
+    override suspend fun updateQuest(quest: QuestEntity) {
+        _quests.value = _quests.value.map { if (it.id == quest.id) quest else it }
+    }
+
+    override suspend fun deleteQuest(quest: QuestEntity) {
+        _quests.value = _quests.value.filterNot { it.id == quest.id }
+    }
+
+    override suspend fun resetAllDailyQuests() {
+        _quests.value = _quests.value.map { it.copy(currentValue = 0, isCompleted = false) }
+    }
+
+    override suspend fun getAllRewardsDirect(): List<RewardEntity> = _rewards.value
+
+    override suspend fun insertReward(reward: RewardEntity) {
+        val withId = if (reward.id == 0) reward.copy(id = nextRewardId++) else reward
+        _rewards.value = _rewards.value + withId
+    }
+
+    override suspend fun updateReward(reward: RewardEntity) {
+        _rewards.value = _rewards.value.map { if (it.id == reward.id) reward else it }
+    }
+
+    override suspend fun deleteReward(reward: RewardEntity) {
+        _rewards.value = _rewards.value.filterNot { it.id == reward.id }
+    }
+
+    override fun getIbadahForDateFlow(date: String): Flow<IbadahEntity?> =
+        _ibadahMap.map { it[date] }
+
+    override suspend fun getIbadahForDate(date: String): IbadahEntity? = _ibadahMap.value[date]
+
+    override suspend fun getUnevaluatedPastIbadah(todayDate: String): List<IbadahEntity> =
+        _ibadahMap.value.values.filter { it.date < todayDate && !it.evaluated }.sortedBy { it.date }
+
+    override suspend fun updateIbadah(ibadah: IbadahEntity) {
+        _ibadahMap.value = _ibadahMap.value + (ibadah.date to ibadah)
+    }
+
+    override suspend fun getProfileDirect(): HunterProfileEntity? = _profile.value
+
+    override suspend fun updateProfile(profile: HunterProfileEntity) {
+        _profile.value = profile
+    }
+
+    override fun getDailyCoreFlow(date: String): Flow<DailyCoreEntity?> =
+        _dailyCoreMap.map { it[date] }
+
+    override suspend fun getDailyCoreDirect(date: String): DailyCoreEntity? = _dailyCoreMap.value[date]
+
+    override suspend fun getUnevaluatedPastDailyCore(todayDate: String): List<DailyCoreEntity> =
+        _dailyCoreMap.value.values.filter { it.date < todayDate && !it.evaluated }.sortedBy { it.date }
+
+    override suspend fun getMostRecentPastDailyCore(todayDate: String): DailyCoreEntity? =
+        _dailyCoreMap.value.values.filter { it.date < todayDate }.maxByOrNull { it.date }
+
+    override suspend fun updateDailyCore(record: DailyCoreEntity) {
+        _dailyCoreMap.value = _dailyCoreMap.value + (record.date to record)
+    }
+
+    override suspend fun getPenaltyZoneDirect(): PenaltyZoneEntity? = _penaltyZone.value
+
+    override suspend fun updatePenaltyZone(penaltyZone: PenaltyZoneEntity) {
+        _penaltyZone.value = penaltyZone
+    }
+
+    override suspend fun getBiomarkerDirect(): BiomarkerEntity? = _biomarkers.value
+
+    override suspend fun updateBiomarkers(biomarkers: BiomarkerEntity) {
+        _biomarkers.value = biomarkers
+    }
+
+    override suspend fun insertHistoryEvent(event: SystemHistoryEntity) {
+        val withId = if (event.id == 0) event.copy(id = nextHistoryId++) else event
+        _history.value = listOf(withId) + _history.value
+    }
 }

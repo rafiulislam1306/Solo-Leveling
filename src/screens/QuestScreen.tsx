@@ -1,0 +1,758 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  MapPin,
+  Moon,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  ActiveBuffsInventory,
+  ActiveStatPerks,
+  ActiveTimersState,
+  CorePillarId,
+  DailyCoreRecord,
+  HunterProfile,
+  IbadahRecord,
+  PRAYER_NAMES,
+  PenaltyZoneState,
+  PrayerLocationSettings,
+  PrayerName,
+  Quest,
+  QuestDifficulty,
+  RaidBailoutEntry,
+  SkyCondition,
+  StatType,
+  StepProgressionState,
+  SurvivalOption,
+} from '../types/system';
+import { countCompletedPrayers } from '../logic/systemEngine';
+import { computeBiologicalSchedule } from '../logic/profileEngine';
+import { isExtendedLockoutActive } from '../logic/penaltyEngine';
+import { PRAYER_METHOD_LABELS } from '../logic/prayerTimeCalculator';
+import {
+  SystemButton,
+  SystemCard,
+  SystemDialog,
+  SystemDivider,
+  SystemProgressBar,
+} from '../components/SystemComponents';
+import { IbadahSettingsDialog } from '../components/IbadahSettingsDialog';
+import { Layer1CoreQuestsCard } from '../components/Layer1CoreQuestsCard';
+import { PenaltyZoneCard } from '../components/PenaltyZoneCard';
+
+interface QuestScreenProps {
+  quests: Quest[];
+  ibadahToday: IbadahRecord;
+  prayerTimes: Record<PrayerName, string>;
+  prayerSettings: PrayerLocationSettings;
+  ibadahDebt: number;
+  dailyCoreToday: DailyCoreRecord;
+  profile: HunterProfile;
+  strStat: number;
+  userGold: number;
+  stepProgression: StepProgressionState;
+  raidBailouts: RaidBailoutEntry[];
+  penaltyZone: PenaltyZoneState;
+  perks: ActiveStatPerks;
+  rpgBuffs: ActiveBuffsInventory;
+  mandatoryCoreIds: CorePillarId[];
+  activeTimers: ActiveTimersState;
+  onTogglePrayer: (prayer: PrayerName) => void;
+  onFinalizeIbadahDay: () => void;
+  onUpdatePrayerSettings: (settings: PrayerLocationSettings) => void;
+  onCompleteQada: () => void;
+  onSetSkyCondition: (sky: SkyCondition) => void;
+  onStartSunlightTimer: (durationSeconds: number) => void;
+  onCancelSunlightTimer: () => void;
+  onCompleteSunlight: () => void;
+  onLogHydration: (deltaMl: number, markMineralSalt?: boolean) => void;
+  onLogEarlyCaffeine: (timeLabel: string) => void;
+  onCompleteCaffeineBuffer: () => void;
+  onCompleteCalisthenics: () => void;
+  onLogSteps: (deltaSteps: number) => void;
+  onStartDeepRaid: (durationMinutes: number) => void;
+  onCompleteMorningBoot: () => void;
+  onToggleAmberMode: (active: boolean) => void;
+  onCompleteWarmLight: () => void;
+  onCompleteSleepWindow: (sleepHours: number) => void;
+  onToggleGrayscaleMode: (active: boolean) => void;
+  onCompleteShutdownCurfew: () => void;
+  onFinalizeDailyCoreDay: () => void;
+  onAddSurvivalSquats: (delta: number) => void;
+  onStartMeditationTimer: () => void;
+  onCancelMeditationTimer: () => void;
+  onCompleteSurvivalQuest: (option: SurvivalOption) => void;
+  onDeployVitShield: () => void;
+  onDeployIronWill: () => void;
+  onAddQuest: (
+    name: string,
+    difficulty: QuestDifficulty,
+    isCounter: boolean,
+    targetValue: number,
+    associatedStat: StatType,
+    cadence: 'DAILY' | 'WEEKLY',
+  ) => void;
+  onDeleteQuest: (questId: number) => void;
+  onToggleQuest: (questId: number) => void;
+  onIncrementQuest: (questId: number, delta: number) => void;
+}
+
+function getPrayerCompleted(ibadah: IbadahRecord, prayer: PrayerName): boolean {
+  switch (prayer) {
+    case 'Fajr':
+      return ibadah.fajrCompleted;
+    case 'Dhuhr':
+      return ibadah.dhuhrCompleted;
+    case 'Asr':
+      return ibadah.asrCompleted;
+    case 'Maghrib':
+      return ibadah.maghribCompleted;
+    case 'Isha':
+      return ibadah.ishaCompleted;
+  }
+}
+
+function IbadahFoundationCard({
+  ibadahToday,
+  prayerTimes,
+  prayerSettings,
+  ibadahDebt,
+  onTogglePrayer,
+  onFinalizeIbadahDay,
+  onOpenSettings,
+  onCompleteQada,
+}: {
+  ibadahToday: IbadahRecord;
+  prayerTimes: Record<PrayerName, string>;
+  prayerSettings: PrayerLocationSettings;
+  ibadahDebt: number;
+  onTogglePrayer: (prayer: PrayerName) => void;
+  onFinalizeIbadahDay: () => void;
+  onOpenSettings: () => void;
+  onCompleteQada: () => void;
+}) {
+  const completedCount = countCompletedPrayers(ibadahToday);
+  const isFinalized = Boolean(ibadahToday.evaluated);
+
+  return (
+    <SystemCard glowTone={ibadahDebt > 0 ? 'red' : 'gold'}>
+      <div className="flex flex-col gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Moon className="h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
+              <h2 className="font-display text-lg font-bold text-white">
+                Layer 0 · Ibadah Foundation
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-[#9FB0C2]">
+              {prayerSettings.cityLabel} · {PRAYER_METHOD_LABELS[prayerSettings.method]} ·{' '}
+              <span className="tabular-num font-semibold text-[#FDE047]">{completedCount}/5</span>
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Configure Ibadah prayer location"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-[#67E8F9] transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-2 focus-visible:outline-[#22D3EE]"
+          >
+            <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Location</span>
+          </button>
+        </div>
+
+        <SystemProgressBar
+          progress={completedCount / 5}
+          barTone={completedCount === 5 ? 'green' : 'gold'}
+          label="Daily Ibadah prayer completion"
+        />
+
+        <div className="divide-y divide-white/[0.06]">
+          {PRAYER_NAMES.map((prayer) => {
+            const time = prayerTimes[prayer] ?? '--:--';
+            const isCompleted = getPrayerCompleted(ibadahToday, prayer);
+            return (
+              <div
+                key={prayer}
+                className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
+              >
+                <div>
+                  <p
+                    className={`text-sm font-semibold ${
+                      isCompleted ? 'text-[#34D399]' : 'text-white'
+                    }`}
+                  >
+                    {prayer}
+                  </p>
+                  <p className="tabular-num text-xs text-[#9FB0C2]">{time}</p>
+                </div>
+
+                <SystemButton
+                  glowTone={isCompleted ? 'green' : 'cyan'}
+                  disabled={isFinalized}
+                  onClick={() => onTogglePrayer(prayer)}
+                  aria-label={`${isCompleted ? 'Unmark' : 'Log'} ${prayer} prayer`}
+                  className="min-h-[34px] px-3 py-1.5"
+                >
+                  {isCompleted ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Logged</span>
+                    </>
+                  ) : (
+                    <span>Log</span>
+                  )}
+                </SystemButton>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="border-t border-white/[0.08] pt-3.5">
+          {isFinalized ? (
+            <p
+              className={`text-center text-xs font-semibold ${
+                ibadahToday.qadaRequired === 0 ? 'text-[#34D399]' : 'text-[#FCA5A5]'
+              }`}
+            >
+              {ibadahToday.qadaRequired === 0
+                ? 'Day Finalized · All 5/5 Prayers Secured'
+                : `Day Finalized · ${ibadahToday.qadaRequired} missed added to Qada Debt`}
+            </p>
+          ) : (
+            <SystemButton
+              glowTone={completedCount === 5 ? 'green' : 'gold'}
+              variant={completedCount === 5 ? 'solid' : 'subtle'}
+              onClick={onFinalizeIbadahDay}
+              className="w-full"
+            >
+              {completedCount === 5
+                ? 'Finalize Day (5/5 Secured)'
+                : `End Day & Evaluate (${5 - completedCount} Unlogged)`}
+            </SystemButton>
+          )}
+        </div>
+
+        {ibadahDebt > 0 && (
+          <div className="flex flex-col gap-3 border-t border-[#EF4444]/30 pt-3.5">
+            <div className="flex items-start gap-2.5 text-xs text-[#FCA5A5]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">Ibadah Debt: {ibadahDebt} Qada Pending</p>
+                <p className="mt-0.5 text-[#9FB0C2]">
+                  System Shop &amp; Vault remain frozen until all Qada make-up prayers are logged.
+                </p>
+              </div>
+            </div>
+            <SystemButton glowTone="gold" variant="solid" onClick={onCompleteQada} className="w-full">
+              Log Qada Make-Up Prayer
+            </SystemButton>
+          </div>
+        )}
+      </div>
+    </SystemCard>
+  );
+}
+
+function QuestItemRow({
+  quest,
+  onToggle,
+  onIncrement,
+  onDelete,
+}: {
+  quest: Quest;
+  onToggle: () => void;
+  onIncrement: (delta: number) => void;
+  onDelete: () => void;
+}) {
+  const rankBadge =
+    quest.difficulty === QuestDifficulty.EASY
+      ? { label: 'E-Rank', cls: 'text-[#34D399]' }
+      : quest.difficulty === QuestDifficulty.MEDIUM
+        ? { label: 'C-Rank', cls: 'text-[#FDE047]' }
+        : { label: 'A-Rank', cls: 'text-[#FCA5A5]' };
+
+  const progress = quest.targetValue > 0 ? quest.currentValue / quest.targetValue : 0;
+  const cadenceLabel = quest.cadence === 'WEEKLY' ? 'WEEKLY' : 'DAILY';
+
+  return (
+    <div className="py-4 first:pt-0 last:pb-0">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-[11px] font-bold tracking-wider">
+            <span className="text-[#67E8F9]">{cadenceLabel}:</span>
+            <span className={rankBadge.cls}>{rankBadge.label}</span>
+            <span className="text-white/20">·</span>
+            <span className="tabular-num text-[#FDE047]">+{quest.associatedStat}</span>
+          </div>
+          <h3
+            className={`mt-1 break-words text-sm font-semibold ${
+              quest.isCompleted ? 'text-[#34D399]' : 'text-white'
+            }`}
+          >
+            {quest.name}
+          </h3>
+        </div>
+
+        <button
+          type="button"
+          onClick={onDelete}
+          aria-label={`Delete quest ${quest.name}`}
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#677B8E] transition-colors hover:bg-[#EF4444]/15 hover:text-[#FCA5A5]"
+        >
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="mt-3">
+        {quest.isCompleted ? (
+          <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#34D399]">
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Cleared</span>
+          </p>
+        ) : !quest.isCounter ? (
+          <SystemButton
+            glowTone="cyan"
+            onClick={onToggle}
+            aria-label={`Complete quest ${quest.name}`}
+            className="w-full"
+          >
+            Complete Quest
+          </SystemButton>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="tabular-num text-xs font-semibold text-[#E6EEF5]">
+                Progress: {quest.currentValue} / {quest.targetValue}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <SystemButton
+                  glowTone="gray"
+                  onClick={() => onIncrement(-1)}
+                  aria-label={`Decrement ${quest.name} by 1`}
+                  className="min-h-[32px] px-2.5 py-1"
+                >
+                  -1
+                </SystemButton>
+                <SystemButton
+                  glowTone="cyan"
+                  onClick={() => onIncrement(1)}
+                  aria-label={`Increment ${quest.name} by 1`}
+                  className="min-h-[32px] px-2.5 py-1"
+                >
+                  +1
+                </SystemButton>
+                <SystemButton
+                  glowTone="cyan"
+                  onClick={() => onIncrement(10)}
+                  aria-label={`Increment ${quest.name} by 10`}
+                  className="min-h-[32px] px-2.5 py-1"
+                >
+                  +10
+                </SystemButton>
+              </div>
+            </div>
+            <SystemProgressBar progress={progress} label={`${quest.name} progress`} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AddQuestDialog({
+  onDismiss,
+  onConfirm,
+}: {
+  onDismiss: () => void;
+  onConfirm: (
+    name: string,
+    difficulty: QuestDifficulty,
+    isCounter: boolean,
+    target: number,
+    stat: StatType,
+    cadence: 'DAILY' | 'WEEKLY',
+  ) => void;
+}) {
+  const [name, setName] = useState('');
+  const [difficulty, setDifficulty] = useState<QuestDifficulty>(QuestDifficulty.EASY);
+  const [cadence, setCadence] = useState<'DAILY' | 'WEEKLY'>('DAILY');
+  const [isCounter, setIsCounter] = useState(false);
+  const [targetValue, setTargetValue] = useState('10');
+  const [associatedStat, setAssociatedStat] = useState<StatType>(StatType.STR);
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const parsedTarget = Math.max(1, parseInt(targetValue, 10) || 1);
+    onConfirm(trimmed, difficulty, isCounter, parsedTarget, associatedStat, cadence);
+  };
+
+  return (
+    <SystemDialog
+      title="Create Custom Quest"
+      subtitle="Add a Daily or Weekly RPG quest tied to a real-life attribute"
+      onDismiss={onDismiss}
+    >
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="quest-name-input" className="text-xs font-medium text-[#CBD5E1]">
+            Quest Objective
+          </label>
+          <input
+            id="quest-name-input"
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g., Read 20 Pages or 50 Pushups"
+            autoFocus
+            className="w-full rounded-lg border border-white/12 bg-[#070C13] px-3.5 py-2.5 text-sm text-white placeholder:text-[#677B8E] focus:border-[#22D3EE] focus:outline-none"
+          />
+        </div>
+
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-xs font-medium text-[#CBD5E1]">Cadence</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(['DAILY', 'WEEKLY'] as const).map((cad) => (
+              <button
+                key={cad}
+                type="button"
+                onClick={() => setCadence(cad)}
+                className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  cadence === cad
+                    ? 'border-[#22D3EE]/60 bg-[#153142] text-[#67E8F9]'
+                    : 'border-white/10 bg-[#0B121B] text-[#9FB0C2] hover:text-white'
+                }`}
+              >
+                {cad === 'DAILY' ? 'DAILY QUEST' : 'WEEKLY QUEST'}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-xs font-medium text-[#CBD5E1]">Difficulty Rank</legend>
+          <div className="grid grid-cols-3 gap-2">
+            {Object.values(QuestDifficulty).map((diff) => (
+              <button
+                key={diff}
+                type="button"
+                onClick={() => setDifficulty(diff)}
+                className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  difficulty === diff
+                    ? 'border-[#22D3EE]/60 bg-[#153142] text-[#67E8F9]'
+                    : 'border-white/10 bg-[#0B121B] text-[#9FB0C2] hover:text-white'
+                }`}
+              >
+                {diff}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-xs font-medium text-[#CBD5E1]">Reward Attribute</legend>
+          <div className="grid grid-cols-5 gap-1.5">
+            {Object.values(StatType).map((stat) => (
+              <button
+                key={stat}
+                type="button"
+                onClick={() => setAssociatedStat(stat)}
+                className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                  associatedStat === stat
+                    ? 'border-[#22D3EE]/60 bg-[#153142] text-[#67E8F9]'
+                    : 'border-white/10 bg-[#0B121B] text-[#9FB0C2] hover:text-white'
+                }`}
+              >
+                {stat}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-xs font-medium text-[#CBD5E1]">Quest Type</legend>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setIsCounter(false)}
+              className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                !isCounter
+                  ? 'border-[#22D3EE]/60 bg-[#153142] text-[#67E8F9]'
+                  : 'border-white/10 bg-[#0B121B] text-[#9FB0C2] hover:text-white'
+              }`}
+            >
+              Single Checkbox
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsCounter(true)}
+              className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                isCounter
+                  ? 'border-[#22D3EE]/60 bg-[#153142] text-[#67E8F9]'
+                  : 'border-white/10 bg-[#0B121B] text-[#9FB0C2] hover:text-white'
+              }`}
+            >
+              Incremental Counter
+            </button>
+          </div>
+        </fieldset>
+
+        {isCounter && (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="quest-target-input" className="text-xs font-medium text-[#CBD5E1]">
+              Target Goal (Times / Min / Reps)
+            </label>
+            <input
+              id="quest-target-input"
+              type="text"
+              inputMode="numeric"
+              value={targetValue}
+              onChange={(e) => setTargetValue(e.target.value.replace(/\D/g, ''))}
+              className="tabular-num w-full rounded-lg border border-white/12 bg-[#070C13] px-3.5 py-2.5 text-sm text-white focus:border-[#22D3EE] focus:outline-none"
+            />
+          </div>
+        )}
+
+        <div className="mt-2 flex justify-end gap-2">
+          <SystemButton glowTone="gray" onClick={onDismiss}>
+            Cancel
+          </SystemButton>
+          <SystemButton
+            type="submit"
+            glowTone="cyan"
+            variant="solid"
+            disabled={name.trim().length === 0}
+          >
+            Create Quest
+          </SystemButton>
+        </div>
+      </form>
+    </SystemDialog>
+  );
+}
+
+export function QuestScreen({
+  quests,
+  ibadahToday,
+  prayerTimes,
+  prayerSettings,
+  ibadahDebt,
+  dailyCoreToday,
+  profile,
+  strStat,
+  userGold,
+  stepProgression,
+  raidBailouts,
+  penaltyZone,
+  perks,
+  rpgBuffs,
+  mandatoryCoreIds,
+  activeTimers,
+  onTogglePrayer,
+  onFinalizeIbadahDay,
+  onUpdatePrayerSettings,
+  onCompleteQada,
+  onSetSkyCondition,
+  onStartSunlightTimer,
+  onCancelSunlightTimer,
+  onCompleteSunlight,
+  onLogHydration,
+  onLogEarlyCaffeine,
+  onCompleteCaffeineBuffer,
+  onCompleteCalisthenics,
+  onLogSteps,
+  onStartDeepRaid,
+  onCompleteMorningBoot,
+  onToggleAmberMode,
+  onCompleteWarmLight,
+  onCompleteSleepWindow,
+  onToggleGrayscaleMode,
+  onCompleteShutdownCurfew,
+  onFinalizeDailyCoreDay,
+  onAddSurvivalSquats,
+  onStartMeditationTimer,
+  onCancelMeditationTimer,
+  onCompleteSurvivalQuest,
+  onDeployVitShield,
+  onDeployIronWill,
+  onAddQuest,
+  onDeleteQuest,
+  onToggleQuest,
+  onIncrementQuest,
+}: QuestScreenProps) {
+  const [showAddDialog, setShowAddDialog] = useState(false);
+  const [showLocationDialog, setShowLocationDialog] = useState(false);
+  const penaltyLockoutActive = isExtendedLockoutActive(penaltyZone);
+  const schedule = computeBiologicalSchedule(
+    profile.bedtime,
+    profile.sleepHours,
+    penaltyLockoutActive,
+  );
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Dark Fantasy RPG Quest Board Banner Header */}
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-widest text-[#67E8F9]">
+            QUESTS · DAILY MANDATES
+          </p>
+          <h1 className="font-display mt-1 text-2xl font-bold tracking-wide text-white sm:text-3xl">
+            QUEST BOARD AWAITS, <span className="text-[#22D3EE]">HUNTER.</span>
+          </h1>
+        </div>
+
+        <SystemButton
+          glowTone="cyan"
+          variant="solid"
+          onClick={() => setShowAddDialog(true)}
+          aria-label="Add Quest"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>New Quest</span>
+        </SystemButton>
+      </header>
+
+      {/* Penalty Zone Alert Banner (with VIT Shield, Iron Will & Timestamped Meditation) */}
+      <PenaltyZoneCard
+        penaltyZone={penaltyZone}
+        currentGold={userGold}
+        morningBootWindowLabel={`${schedule.wakeUp} – ${schedule.morningBootEnd}`}
+        survivalSquatTarget={perks.survivalSquatTarget}
+        survivalMeditationSeconds={perks.survivalMeditationSeconds}
+        vitDetoxSpeedBonusPercent={perks.vitDetoxSpeedBonusPercent}
+        vitAvailableShields={perks.vitAvailableShields}
+        ironWillCharges={rpgBuffs.ironWillCharges}
+        meditationTimer={activeTimers.meditation}
+        onAddSquats={onAddSurvivalSquats}
+        onStartMeditationTimer={onStartMeditationTimer}
+        onCancelMeditationTimer={onCancelMeditationTimer}
+        onCompleteSurvival={onCompleteSurvivalQuest}
+        onDeployVitShield={onDeployVitShield}
+        onDeployIronWill={onDeployIronWill}
+      />
+
+      {/* Desktop 2-Column Command Grid */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        {/* Left (7/12): Layer 1 Mandatory Core + Optional Biological Buffs */}
+        <div className="lg:col-span-7">
+          <Layer1CoreQuestsCard
+            record={dailyCoreToday}
+            profile={profile}
+            strStat={strStat}
+            intFocusMultiplier={perks.intFocusMultiplier}
+            calisthenicsRestSeconds={perks.calisthenicsRestSeconds}
+            goldRushActive={rpgBuffs.goldRushActive}
+            mandatoryCoreIds={mandatoryCoreIds}
+            stepProgression={stepProgression}
+            raidBailouts={raidBailouts}
+            isPenaltyExtendedLockout={penaltyLockoutActive}
+            sunlightTimer={activeTimers.sunlight}
+            onSetSkyCondition={onSetSkyCondition}
+            onStartSunlightTimer={onStartSunlightTimer}
+            onCancelSunlightTimer={onCancelSunlightTimer}
+            onCompleteSunlight={onCompleteSunlight}
+            onLogHydration={onLogHydration}
+            onLogEarlyCaffeine={onLogEarlyCaffeine}
+            onCompleteCaffeineBuffer={onCompleteCaffeineBuffer}
+            onCompleteCalisthenics={onCompleteCalisthenics}
+            onLogSteps={onLogSteps}
+            onStartDeepRaid={onStartDeepRaid}
+            onCompleteMorningBoot={onCompleteMorningBoot}
+            onToggleAmberMode={onToggleAmberMode}
+            onCompleteWarmLight={onCompleteWarmLight}
+            onCompleteSleepWindow={onCompleteSleepWindow}
+            onToggleGrayscaleMode={onToggleGrayscaleMode}
+            onCompleteShutdownCurfew={onCompleteShutdownCurfew}
+            onFinalizeDailyCoreDay={onFinalizeDailyCoreDay}
+          />
+        </div>
+
+        {/* Right (5/12): Layer 0 Ibadah + Layer 2 Custom Quests */}
+        <div className="flex flex-col gap-6 lg:col-span-5">
+          <IbadahFoundationCard
+            ibadahToday={ibadahToday}
+            prayerTimes={prayerTimes}
+            prayerSettings={prayerSettings}
+            ibadahDebt={ibadahDebt}
+            onTogglePrayer={onTogglePrayer}
+            onFinalizeIbadahDay={onFinalizeIbadahDay}
+            onOpenSettings={() => setShowLocationDialog(true)}
+            onCompleteQada={onCompleteQada}
+          />
+
+          <SystemCard glowTone="cyan">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-lg font-bold text-white">
+                  Layer 2 · Custom Quests
+                </h2>
+                <p className="mt-0.5 text-xs text-[#9FB0C2]">
+                  Daily &amp; Weekly personal habits earning XP, Gold &amp; Stats
+                </p>
+              </div>
+              <Sparkles className="h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+            </div>
+
+            <div className="my-4">
+              <SystemDivider glowTone="gray" />
+            </div>
+
+            {quests.length === 0 ? (
+              <div className="py-6 text-center">
+                <p className="text-xs text-[#9FB0C2]">No custom quests posted yet.</p>
+                <SystemButton
+                  glowTone="cyan"
+                  onClick={() => setShowAddDialog(true)}
+                  className="mt-3"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Create First Quest</span>
+                </SystemButton>
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.06]">
+                {quests.map((quest) => (
+                  <QuestItemRow
+                    key={quest.id}
+                    quest={quest}
+                    onToggle={() => onToggleQuest(quest.id)}
+                    onIncrement={(delta) => onIncrementQuest(quest.id, delta)}
+                    onDelete={() => onDeleteQuest(quest.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </SystemCard>
+        </div>
+      </div>
+
+      {showAddDialog && (
+        <AddQuestDialog
+          onDismiss={() => setShowAddDialog(false)}
+          onConfirm={(name, difficulty, isCounter, target, stat, cadence) => {
+            onAddQuest(name, difficulty, isCounter, target, stat, cadence);
+            setShowAddDialog(false);
+          }}
+        />
+      )}
+
+      {showLocationDialog && (
+        <IbadahSettingsDialog
+          settings={prayerSettings}
+          onDismiss={() => setShowLocationDialog(false)}
+          onSave={(next) => {
+            onUpdatePrayerSettings(next);
+            setShowLocationDialog(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}

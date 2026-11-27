@@ -2,6 +2,7 @@ package com.example.sololevelingproductivity.ui.main
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,34 +12,40 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.example.sololevelingproductivity.data.AppDatabase
+import com.example.sololevelingproductivity.data.HunterProfileEntity
 import com.example.sololevelingproductivity.data.RoomSystemRepository
-import com.example.sololevelingproductivity.ui.components.SystemButton
-import com.example.sololevelingproductivity.ui.components.SystemCard
-import com.example.sololevelingproductivity.ui.components.SystemDialog
-import com.example.sololevelingproductivity.ui.components.SystemDivider
-import com.example.sololevelingproductivity.ui.screens.QuestScreen
-import com.example.sololevelingproductivity.ui.screens.ShopScreen
-import com.example.sololevelingproductivity.ui.screens.StatusScreen
+import com.example.sololevelingproductivity.logic.ActivityLevel
+import com.example.sololevelingproductivity.logic.SurvivalOption
+import com.example.sololevelingproductivity.theme.BorderGray
 import com.example.sololevelingproductivity.theme.SystemBg
 import com.example.sololevelingproductivity.theme.SystemCyan
 import com.example.sololevelingproductivity.theme.SystemGold
@@ -46,7 +53,12 @@ import com.example.sololevelingproductivity.theme.SystemGreen
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
-import com.example.sololevelingproductivity.theme.BorderGray
+import com.example.sololevelingproductivity.ui.components.SystemButton
+import com.example.sololevelingproductivity.ui.components.SystemDialog
+import com.example.sololevelingproductivity.ui.components.SystemDivider
+import com.example.sololevelingproductivity.ui.screens.QuestScreen
+import com.example.sololevelingproductivity.ui.screens.ShopScreen
+import com.example.sololevelingproductivity.ui.screens.StatusScreen
 
 @Composable
 fun MainScreen(
@@ -59,6 +71,10 @@ fun MainScreen(
     val viewModel: MainScreenViewModel = viewModel { MainScreenViewModel(repository) }
 
     val state by viewModel.uiState.collectAsState()
+    var showCalibrationDialog by remember { mutableStateOf(false) }
+
+    val warmFilterActive = state.dailyCoreToday?.r1WarmFilterOn == true
+    val grayscaleDetoxActive = state.dailyCoreToday?.r3GrayscaleActive == true
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -96,46 +112,150 @@ fun MainScreen(
                     }
                 }
             } else {
-                // Content of the active tab
-                when (state.activeTab) {
-                    ActiveTab.STATUS -> {
-                        state.stats?.let {
-                            StatusScreen(stats = it, modifier = Modifier.padding(16.dp))
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (grayscaleDetoxActive) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF1F242D))
+                                .padding(vertical = 6.dp, horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "[R3 NIGHT DETOX ACTIVE] • LOW-STIMULATION MODE ENABLED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextGray
+                            )
                         }
                     }
-                    ActiveTab.QUESTS -> {
-                        QuestScreen(
-                            quests = state.quests,
-                            ibadahToday = state.ibadahToday,
-                            prayerTimes = state.prayerTimesFormatted,
-                            onTogglePrayer = { viewModel.togglePrayer(it) },
-                            onCompleteQada = { viewModel.completeQada() },
-                            ibadahDebt = state.stats?.ibadahDebt ?: 0,
-                            onAddQuest = { name, diff, isCounter, target, stat ->
-                                viewModel.addQuest(name, diff, isCounter, target, stat)
-                            },
-                            onDeleteQuest = { viewModel.deleteQuest(it) },
-                            onToggleQuest = { viewModel.toggleQuest(it) },
-                            onIncrementQuest = { quest, valDiff ->
-                                viewModel.incrementQuest(quest, valDiff)
-                            },
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                    ActiveTab.SHOP -> {
-                        ShopScreen(
-                            rewards = state.rewards,
-                            userGold = state.stats?.gold ?: 0,
-                            isGoldFrozen = state.stats?.isGoldFrozen ?: false,
-                            onAddReward = { name, cost ->
-                                viewModel.addReward(name, cost)
-                            },
-                            onDeleteReward = { viewModel.deleteReward(it) },
-                            onPurchaseReward = { viewModel.purchaseReward(it) },
-                            modifier = Modifier.padding(16.dp)
-                        )
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (state.activeTab) {
+                            ActiveTab.STATUS -> {
+                                state.stats?.let { stats ->
+                                    StatusScreen(
+                                        stats = stats,
+                                        profile = state.profile,
+                                        hydrationPlan = state.hydrationPlan,
+                                        schedule = state.biologicalSchedule,
+                                        isPenaltyLockoutActive = state.isPenaltyLockoutActive,
+                                        biomarkers = state.biomarkers,
+                                        rankAssessment = state.rankAssessment,
+                                        perks = state.perks,
+                                        historyLog = state.historyLog,
+                                        onOpenCalibration = { showCalibrationDialog = true },
+                                        onSaveBiomarkers = { rhr, vo2, plank, focus ->
+                                            viewModel.saveBiomarkers(rhr, vo2, plank, focus)
+                                        },
+                                        modifier = Modifier.padding(16.dp)
+                                    )
+                                }
+                            }
+
+                            ActiveTab.QUESTS -> {
+                                QuestScreen(
+                                    quests = state.quests,
+                                    ibadahToday = state.ibadahToday,
+                                    dailyCoreToday = state.dailyCoreToday,
+                                    profile = state.profile,
+                                    hydrationPlan = state.hydrationPlan,
+                                    schedule = state.biologicalSchedule,
+                                    penaltyZone = state.penaltyZone,
+                                    isPenaltyLockoutActive = state.isPenaltyLockoutActive,
+                                    perks = state.perks,
+                                    userGold = state.stats?.gold ?: 0,
+                                    strStat = state.stats?.str ?: 10,
+                                    prayerTimes = state.prayerTimesFormatted,
+                                    ibadahDebt = state.stats?.ibadahDebt ?: 0,
+                                    onTogglePrayer = { viewModel.togglePrayer(it) },
+                                    onFinalizeIbadahToday = { viewModel.finalizeIbadahToday() },
+                                    onUpdatePrayerSettings = { label, lat, lng, method ->
+                                        viewModel.updatePrayerLocationSettings(label, lat, lng, method)
+                                    },
+                                    onCompleteQada = { viewModel.completeQada() },
+                                    onSetSkyCondition = { viewModel.setSunlightSkyCondition(it) },
+                                    onLogSunlightMinutes = { viewModel.logSunlightMinutes(it) },
+                                    onLogWaterMl = { viewModel.logHydrationWater(it) },
+                                    onToggleSalt = { viewModel.toggleHydrationSalt() },
+                                    onLogEarlyCaffeine = { viewModel.logEarlyCaffeineViolation() },
+                                    onCompleteCaffeineBuffer = { viewModel.completeCaffeineBuffer() },
+                                    onToggleCalisthenicsDayType = { viewModel.toggleCalisthenicsDayType() },
+                                    onToggleCalisthenicsSet = { viewModel.toggleCalisthenicsSet(it) },
+                                    onAddSteps = { delta, isBreak -> viewModel.addSteps(delta, isBreak) },
+                                    onCompleteDeepRaid = { viewModel.completeDeepRaid(it) },
+                                    onLogBailout = { min, reason -> viewModel.logDeepRaidBailout(min, reason) },
+                                    onCompleteMorningBoot = { viewModel.completeMorningBoot() },
+                                    onToggleWarmLight = { viewModel.toggleWarmLightAndCompleteR1() },
+                                    onSaveBrainDump = { viewModel.saveBrainDumpAndCompleteR2(it) },
+                                    onToggleGrayscale = { viewModel.toggleNightDetoxGrayscale() },
+                                    onTogglePcShutdown = { viewModel.toggleNightDetoxPcShutdown() },
+                                    onFinalizeDailyCore = { viewModel.finalizeDailyCoreToday() },
+                                    onAddSurvivalSquats = { viewModel.addSurvivalSquats(it) },
+                                    onCompleteSurvival = { viewModel.completeSurvivalQuest(it) },
+                                    onDeployVitShield = { viewModel.deployVitStreakShield() },
+                                    onAddQuest = { name, diff, isCounter, target, stat ->
+                                        viewModel.addQuest(name, diff, isCounter, target, stat)
+                                    },
+                                    onDeleteQuest = { viewModel.deleteQuest(it) },
+                                    onToggleQuest = { viewModel.toggleQuest(it) },
+                                    onIncrementQuest = { quest, valDiff ->
+                                        viewModel.incrementQuest(quest, valDiff)
+                                    },
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+
+                            ActiveTab.SHOP -> {
+                                ShopScreen(
+                                    rewards = state.rewards,
+                                    userGold = state.stats?.gold ?: 0,
+                                    isGoldFrozen = state.stats?.isGoldFrozen ?: false,
+                                    perks = state.perks,
+                                    freeDistractionMinutesUsed = state.dailyCoreToday?.freeDistractionMinutesUsed ?: 0,
+                                    onAddReward = { name, cost -> viewModel.addReward(name, cost) },
+                                    onDeleteReward = { viewModel.deleteReward(it) },
+                                    onPurchaseReward = { viewModel.purchaseReward(it) },
+                                    onLoadBlueprintPresets = { viewModel.loadBlueprintStorePresets() },
+                                    onUseFreeDistractionMinutes = { viewModel.useFreeDistractionMinutes(it) },
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
+            }
+
+            // R1 Circadian Warm Amber visual tint overlay (non-blocking visual indicator)
+            if (warmFilterActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x22FF8F00))
+                )
+            }
+
+            // System Awakening / Biological Profile Calibration Dialog
+            if (!state.isLoading && (!state.profile.onboardingCompleted || showCalibrationDialog)) {
+                ProfileCalibrationDialog(
+                    currentProfile = state.profile,
+                    isFirstAwakening = !state.profile.onboardingCompleted,
+                    onDismiss = {
+                        if (state.profile.onboardingCompleted) {
+                            showCalibrationDialog = false
+                        }
+                    },
+                    onSave = { weight, activity, steps, bedHour, bedMin, sleepHrs ->
+                        viewModel.saveHunterProfile(
+                            weightKg = weight,
+                            activityLevel = activity,
+                            startingStepBaseline = steps,
+                            bedtimeHour = bedHour,
+                            bedtimeMinute = bedMin,
+                            sleepDurationHours = sleepHrs
+                        )
+                        showCalibrationDialog = false
+                    }
+                )
             }
 
             // Notification Dialog overlays
@@ -166,8 +286,198 @@ fun MainScreen(
                             onDismiss = { viewModel.dismissNotification() }
                         )
                     }
+                    is SystemNotification.IbadahEvaluated -> {
+                        SimpleSystemAlertOverlay(
+                            title = if (notif.missedCount == 0) "IBADAH CLEARED" else "IBADAH DEBT ACCRUED",
+                            body = if (notif.missedCount == 0) {
+                                "5/5 daily prayers completed cleanly. Zero debt accrued."
+                            } else {
+                                "${notif.missedCount} prayer(s) missed. Total Ibadah Debt: ${notif.totalDebt}. Gold Store frozen until Qada is completed."
+                            },
+                            accent = if (notif.missedCount == 0) SystemGreen else SystemRed,
+                            onDismiss = { viewModel.dismissNotification() }
+                        )
+                    }
+                    is SystemNotification.PenaltyTriggered -> {
+                        SimpleSystemAlertOverlay(
+                            title = "PENALTY ZONE ACTIVATED",
+                            body = "${notif.failedCount} Layer 1 quest(s) missed.\nSanctions applied: -${notif.goldDeducted} G, -${notif.senDecayed} SEN, and 3-Hour Extended Morning Boot.\nComplete the Survival Quest before 12:00 PM.",
+                            accent = SystemRed,
+                            onDismiss = { viewModel.dismissNotification() }
+                        )
+                    }
+                    is SystemNotification.SurvivalCleared -> {
+                        val optionText = if (notif.option == SurvivalOption.SQUATS) {
+                            "Bodyweight Squats"
+                        } else {
+                            "15-Min Deep Breathing"
+                        }
+                        SimpleSystemAlertOverlay(
+                            title = "SURVIVAL QUEST CLEARED",
+                            body = "$optionText completed.\nWiped +${notif.goldRestored} G debt, restored +${notif.senRestored} SEN, and lifted the 3-hour lockout.",
+                            accent = SystemGreen,
+                            onDismiss = { viewModel.dismissNotification() }
+                        )
+                    }
+                    is SystemNotification.VitShieldDeployed -> {
+                        SimpleSystemAlertOverlay(
+                            title = "VIT STREAK SHIELD DEPLOYED",
+                            body = "Streak Protection Shield absorbed the Penalty Zone.\nRefunded +${notif.goldRefunded} G, restored +${notif.senRestored} SEN.\nRemaining Shields: ${notif.remainingShields}",
+                            accent = SystemCyan,
+                            onDismiss = { viewModel.dismissNotification() }
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ProfileCalibrationDialog(
+    currentProfile: HunterProfileEntity,
+    isFirstAwakening: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Double, String, Int, Int, Int, Int) -> Unit
+) {
+    var weightText by remember { mutableStateOf(currentProfile.weightKg.toString()) }
+    var activity by remember { mutableStateOf(currentProfile.activityLevel) }
+    var stepBaselineText by remember { mutableStateOf(currentProfile.startingStepBaseline.toString()) }
+    var bedHourText by remember { mutableStateOf(currentProfile.bedtimeHour.toString()) }
+    var sleepHoursText by remember { mutableStateOf(currentProfile.sleepDurationHours.toString()) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = SystemCyan,
+        unfocusedBorderColor = BorderGray,
+        focusedLabelColor = SystemCyan,
+        unfocusedLabelColor = TextGray,
+        focusedTextColor = TextWhite,
+        unfocusedTextColor = TextWhite
+    )
+
+    SystemDialog(
+        onDismissRequest = onDismiss,
+        title = if (isFirstAwakening) "SYSTEM AWAKENING" else "BIOLOGICAL CALIBRATION"
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isFirstAwakening) {
+                Text(
+                    text = "Calibrate your biological baseline (Blueprint defaults pre-filled: 70 kg, 11:00 PM bedtime, 5h sleep → 04:00 AM wake).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SystemCyan
+                )
+            }
+            OutlinedTextField(
+                value = weightText,
+                onValueChange = { weightText = it },
+                label = { Text("Weight (kg) — Hydration = kg × 35 ml") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("ACTIVITY LEVEL:", style = MaterialTheme.typography.labelLarge, color = SystemCyan)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                ActivityLevel.entries.forEach { level ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = activity == level.name,
+                            onClick = {
+                                activity = level.name
+                                stepBaselineText = level.defaultSteps.toString()
+                            },
+                            colors = RadioButtonDefaults.colors(selectedColor = SystemCyan, unselectedColor = TextGray)
+                        )
+                        Text(
+                            text = level.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextWhite,
+                            modifier = Modifier.clickable {
+                                activity = level.name
+                                stepBaselineText = level.defaultSteps.toString()
+                            }
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = bedHourText,
+                    onValueChange = { bedHourText = it.filter(Char::isDigit) },
+                    label = { Text("Bedtime Hour (0-23)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = sleepHoursText,
+                    onValueChange = { sleepHoursText = it.filter(Char::isDigit) },
+                    label = { Text("Sleep Hours") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = stepBaselineText,
+                onValueChange = { stepBaselineText = it.filter(Char::isDigit) },
+                label = { Text("Starting Step Baseline (5000–8000)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                if (!isFirstAwakening) {
+                    SystemButton(text = "CANCEL", onClick = onDismiss, glowColor = SystemRed)
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                SystemButton(
+                    text = if (isFirstAwakening) "ACCEPT AWAKENING" else "SAVE",
+                    onClick = {
+                        val w = weightText.toDoubleOrNull() ?: currentProfile.weightKg
+                        val s = stepBaselineText.toIntOrNull() ?: currentProfile.startingStepBaseline
+                        val bh = bedHourText.toIntOrNull() ?: currentProfile.bedtimeHour
+                        val sh = sleepHoursText.toIntOrNull() ?: currentProfile.sleepDurationHours
+                        onSave(w, activity, s, bh, currentProfile.bedtimeMinute, sh)
+                    },
+                    glowColor = SystemCyan
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimpleSystemAlertOverlay(
+    title: String,
+    body: String,
+    accent: Color,
+    onDismiss: () -> Unit
+) {
+    SystemDialog(onDismissRequest = onDismiss, title = title) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyLarge,
+                color = accent,
+                textAlign = TextAlign.Center
+            )
+            SystemButton(
+                text = "CONFIRM",
+                onClick = onDismiss,
+                glowColor = accent,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -189,15 +499,17 @@ fun SystemBottomNavigation(
         val tabGlowColor = { tab: ActiveTab ->
             if (tab == ActiveTab.SHOP) SystemGold else SystemCyan
         }
-        
-        ActiveTab.values().forEach { tab ->
+
+        ActiveTab.entries.forEach { tab ->
             val isSelected = activeTab == tab
             SystemButton(
                 text = tab.name,
                 onClick = { onTabSelected(tab) },
                 enabled = true,
                 glowColor = if (isSelected) tabGlowColor(tab) else Color.Transparent,
-                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp)
             )
         }
     }

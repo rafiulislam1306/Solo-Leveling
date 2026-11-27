@@ -36,31 +36,45 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.sololevelingproductivity.data.RewardEntity
-import com.example.sololevelingproductivity.ui.components.SystemButton
-import com.example.sololevelingproductivity.ui.components.SystemCard
-import com.example.sololevelingproductivity.ui.components.SystemDialog
-import com.example.sololevelingproductivity.ui.components.SystemDivider
-import com.example.sololevelingproductivity.ui.components.SystemHeader
+import com.example.sololevelingproductivity.logic.ActiveStatPerks
+import com.example.sololevelingproductivity.logic.RankAndPerksEngine
+import com.example.sololevelingproductivity.theme.BorderGray
 import com.example.sololevelingproductivity.theme.SystemCyan
 import com.example.sololevelingproductivity.theme.SystemGold
+import com.example.sololevelingproductivity.theme.SystemGreen
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
-import com.example.sololevelingproductivity.theme.BorderGray
+import com.example.sololevelingproductivity.ui.components.SystemButton
+import com.example.sololevelingproductivity.ui.components.SystemCard
+import com.example.sololevelingproductivity.ui.components.SystemDialog
+import com.example.sololevelingproductivity.ui.components.SystemHeader
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 @Composable
 fun ShopScreen(
     rewards: List<RewardEntity>,
     userGold: Int,
     isGoldFrozen: Boolean,
+    perks: ActiveStatPerks,
+    freeDistractionMinutesUsed: Int,
     onAddReward: (String, Int) -> Unit,
     onDeleteReward: (RewardEntity) -> Unit,
     onPurchaseReward: (RewardEntity) -> Unit,
+    onLoadBlueprintPresets: () -> Unit,
+    onUseFreeDistractionMinutes: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    val inGoldDebt = userGold < 0
+    val effectiveLocked = isGoldFrozen || inGoldDebt
+    val missingPresetCount = RankAndPerksEngine.getMissingBlueprintPresets(rewards).size
+    val remainingFreeMin = max(0, perks.senFreeDistractionMinutesPerDay - freeDistractionMinutesUsed)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -83,27 +97,64 @@ fun ShopScreen(
         ) {
             Column(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SystemHeader(title = "STORE")
+                SystemHeader(title = "DOPAMINE EXCHANGE [E]")
 
-                // Display user gold at the top of the store
-                SystemCard(glowColor = SystemGold) {
+                // [E1] Gold Balance & Earning Summary
+                SystemCard(glowColor = if (inGoldDebt) SystemRed else SystemGold) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "AVAILABLE GOLD:",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = TextWhite
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (inGoldDebt) "GOLD DEBT:" else "AVAILABLE GOLD:",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = TextWhite
+                            )
+                            Text(
+                                text = "[E1] +10 G / Daily Quest • +1 G / 5m Deep Raid (${perks.intFocusMultiplier}x INT)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextGray
+                            )
+                        }
                         Text(
                             text = "$userGold G",
                             style = MaterialTheme.typography.titleLarge,
-                            color = SystemGold
+                            color = if (inGoldDebt) SystemRed else SystemGold
                         )
+                    }
+                }
+
+                // [S] SEN Distraction Shield Perk Card
+                SystemCard(glowColor = SystemCyan) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "[SEN PERK] DISTRACTION SHIELD",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SystemCyan
+                            )
+                            Text(
+                                text = "Store Discount: -${perks.senGoldTaxDiscountPercent}% • Free Time: $remainingFreeMin / ${perks.senFreeDistractionMinutesPerDay} min",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextGray
+                            )
+                        }
+                        if (perks.senFreeDistractionMinutesPerDay > 0) {
+                            SystemButton(
+                                text = if (remainingFreeMin > 0) "CLAIM 5M" else "0M LEFT",
+                                onClick = { onUseFreeDistractionMinutes(min(5, remainingFreeMin)) },
+                                enabled = remainingFreeMin > 0 && !effectiveLocked,
+                                glowColor = SystemCyan
+                            )
+                        }
                     }
                 }
 
@@ -111,10 +162,45 @@ fun ShopScreen(
                     SystemCard(glowColor = SystemRed) {
                         Text(
                             text = "[ SYSTEM WARNING ]\nALL GOLD PURCHASES FROZEN DUE TO IBADAH DEBT.\nCOMPLETE QADA TO UNLOCK.",
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = SystemRed,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (inGoldDebt) {
+                    SystemCard(glowColor = SystemRed) {
+                        Text(
+                            text = "[ SANCTION P1: GOLD DEBT (${abs(userGold)} G) ]\nSTORE FROZEN UNTIL POSITIVE GOLD BALANCE IS RESTORED.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SystemRed,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (missingPresetCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF1B150A), RoundedCornerShape(8.dp))
+                            .border(1.dp, SystemGold.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "$missingPresetCount official [E2] presets available",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SystemGold
+                        )
+                        SystemButton(
+                            text = "LOAD [E2]",
+                            onClick = onLoadBlueprintPresets,
+                            glowColor = SystemGold
                         )
                     }
                 }
@@ -128,7 +214,7 @@ fun ShopScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "[ STORE NOTIFICATION ]\n\nINVENTORY IS CURRENTLY EMPTY.\nCLICK '+' TO INSERT CUSTOM REWARDS\n(e.g., '1 hour gaming = 50 Gold').",
+                            text = "[ STORE NOTIFICATION ]\n\nINVENTORY IS EMPTY.\nCLICK '+' OR LOAD [E2] PRESETS ABOVE.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = SystemGold,
                             textAlign = TextAlign.Center,
@@ -141,13 +227,14 @@ fun ShopScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(rewards) { reward ->
+                        items(rewards, key = { it.id }) { reward ->
                             RewardItem(
                                 reward = reward,
                                 userGold = userGold,
-                                isGoldFrozen = isGoldFrozen,
+                                isGoldFrozen = effectiveLocked,
+                                senDiscountPercent = perks.senGoldTaxDiscountPercent,
                                 onPurchase = { onPurchaseReward(reward) },
                                 onDelete = { onDeleteReward(reward) }
                             )
@@ -174,14 +261,15 @@ fun RewardItem(
     reward: RewardEntity,
     userGold: Int,
     isGoldFrozen: Boolean,
+    senDiscountPercent: Int,
     onPurchase: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val canAfford = userGold >= reward.goldCost && !isGoldFrozen
+    val effectiveCost = RankAndPerksEngine.calculateDiscountedRewardCost(reward.goldCost, senDiscountPercent)
+    val hasDiscount = effectiveCost < reward.goldCost
+    val canAfford = userGold >= effectiveCost && !isGoldFrozen
 
-    SystemCard(
-        glowColor = if (canAfford) SystemGold else BorderGray
-    ) {
+    SystemCard(glowColor = if (canAfford) SystemGold else BorderGray) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -190,25 +278,36 @@ fun RewardItem(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = reward.name,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = TextWhite
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Cost: ${reward.goldCost} G",
+                        text = "Cost: $effectiveCost G",
                         style = MaterialTheme.typography.labelSmall,
                         color = SystemGold
                     )
+                    if (hasDiscount) {
+                        Text(
+                            text = "${reward.goldCost} G",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                textDecoration = TextDecoration.LineThrough
+                            ),
+                            color = TextGray
+                        )
+                        Text(
+                            text = "(-$senDiscountPercent% SEN)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SystemGreen
+                        )
+                    }
+                    Text(text = "•", color = TextGray)
                     Text(
-                        text = "•",
-                        color = TextGray
-                    )
-                    Text(
-                        text = "Purchased: ${reward.purchaseCount} times",
+                        text = "${reward.purchaseCount}x",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextGray
                     )
@@ -217,15 +316,15 @@ fun RewardItem(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SystemButton(
-                    text = "PURCHASE",
+                    text = "BUY",
                     onClick = onPurchase,
                     enabled = canAfford,
                     glowColor = SystemGold
                 )
-                
+
                 Text(
                     text = "[X]",
                     style = MaterialTheme.typography.labelSmall,
@@ -286,8 +385,6 @@ fun AddRewardDialog(
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
-
-            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -1,0 +1,791 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Coins,
+  Flame,
+  Lock,
+  Moon,
+  Shield,
+  Sliders,
+  Swords,
+  Unlock,
+} from 'lucide-react';
+import {
+  ActiveAppSession,
+  ActiveTab,
+  CharacterStats,
+  DailyCoreRecord,
+  DungeonProject,
+  HunterProfile,
+  IbadahRecord,
+  ManagedApp,
+  PenaltyZoneState,
+  PrayerName,
+  StreakState,
+  UserSettings,
+} from '../types/system';
+import { getHunterRank } from '../logic/systemEngine';
+import {
+  countMandatoryCoreProgress,
+  evaluateAppAccess,
+  formatCountdownMMSS,
+  getNextPrayerInfo,
+  isCurfewWindowActive,
+} from '../logic/systemOsEngine';
+import {
+  SystemButton,
+  SystemCard,
+  SystemDialog,
+  SystemDivider,
+  SystemProgressBar,
+} from '../components/SystemComponents';
+
+interface OsHomeScreenProps {
+  stats: CharacterStats;
+  profile: HunterProfile;
+  ibadahToday: IbadahRecord;
+  prayerTimes: Record<PrayerName, string>;
+  dailyCoreToday: DailyCoreRecord;
+  penaltyZone: PenaltyZoneState;
+  managedApps: ManagedApp[];
+  activeAppSessions: ActiveAppSession[];
+  dungeons: DungeonProject[];
+  streak: StreakState;
+  settings: UserSettings;
+  isDeepRaidActive: boolean;
+  onTogglePrayer: (prayer: PrayerName) => void;
+  onStartDeepRaid: (durationMinutes: number, dungeon: DungeonProject | null) => void;
+  onStartIntentionalSession: (app: ManagedApp, durationMinutes: number, purpose: string) => void;
+  onEndAppSession: (sessionId: string) => void;
+  onNavigateTab: (tab: ActiveTab) => void;
+  onOpenSettings: () => void;
+}
+
+const RAID_DURATIONS = [25, 50, 90] as const;
+const INTENTIONAL_MINUTES = [5, 15, 30] as const;
+
+export function OsHomeScreen({
+  stats,
+  profile,
+  ibadahToday,
+  prayerTimes,
+  dailyCoreToday,
+  penaltyZone,
+  managedApps,
+  activeAppSessions,
+  dungeons,
+  streak,
+  settings,
+  isDeepRaidActive,
+  onTogglePrayer,
+  onStartDeepRaid,
+  onStartIntentionalSession,
+  onEndAppSession,
+  onNavigateTab,
+  onOpenSettings,
+}: OsHomeScreenProps) {
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [raidDuration, setRaidDuration] = useState<number>(25);
+  const [showVaultApps, setShowVaultApps] = useState<boolean>(false);
+
+  // Interactive Launcher Modals
+  const [launchedUtilityApp, setLaunchedUtilityApp] = useState<ManagedApp | null>(null);
+  const [intentionalTarget, setIntentionalTarget] = useState<ManagedApp | null>(null);
+  const [purposeInput, setPurposeInput] = useState<string>('');
+  const [purposeMinutes, setPurposeMinutes] = useState<number>(15);
+  const [vaultGateInfo, setVaultGateInfo] = useState<{
+    app: ManagedApp;
+    reason: string;
+    hardBlocked: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const nowMs = now.getTime();
+  const rank = getHunterRank(stats.level);
+  const inGoldDebt = stats.gold < 0;
+  const curfewActive = useMemo(
+    () => isCurfewWindowActive(profile.bedtime, profile.sleepHours, now),
+    [profile.bedtime, profile.sleepHours, now],
+  );
+
+  const nextPrayer = useMemo(
+    () => getNextPrayerInfo(prayerTimes, ibadahToday, now),
+    [prayerTimes, ibadahToday, now],
+  );
+
+  const coreProgress = useMemo(
+    () => countMandatoryCoreProgress(dailyCoreToday, profile, settings.mandatoryCoreIds),
+    [dailyCoreToday, profile, settings.mandatoryCoreIds],
+  );
+
+  const pinnedDungeon = useMemo(() => {
+    const activeDungeons = dungeons.filter((d) => !d.isCleared);
+    return activeDungeons.find((d) => d.isPinned) ?? activeDungeons[0] ?? null;
+  }, [dungeons]);
+
+  const liveSessions = useMemo(
+    () => activeAppSessions.filter((s) => s.expiresAt > nowMs),
+    [activeAppSessions, nowMs],
+  );
+
+  const essentialApps = useMemo(
+    () => managedApps.filter((a) => a.tier === 'ESSENTIAL'),
+    [managedApps],
+  );
+  const intentionalApps = useMemo(
+    () => managedApps.filter((a) => a.tier === 'INTENTIONAL'),
+    [managedApps],
+  );
+  const vaultApps = useMemo(
+    () => managedApps.filter((a) => a.tier === 'VAULT'),
+    [managedApps],
+  );
+
+  const clockString = now.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  const dateString = now.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+  });
+
+  const formatMinutesUntil = (mins: number): string => {
+    if (mins <= 0) return 'Now';
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return hrs > 0 ? `in ${hrs}h ${rem}m` : `in ${rem}m`;
+  };
+
+  const handleTapApp = (app: ManagedApp) => {
+    const decision = evaluateAppAccess(app, {
+      activeSessions: liveSessions,
+      isDeepRaidActive,
+      isMorningBootActive: false,
+      isCurfewActive: curfewActive,
+      isGoldFrozen: stats.isGoldFrozen,
+      inGoldDebt,
+      nowMs,
+    });
+
+    if (decision.status === 'OPEN' || decision.status === 'PASS_ACTIVE') {
+      setLaunchedUtilityApp(app);
+      return;
+    }
+
+    if (decision.status === 'NEEDS_PURPOSE') {
+      setIntentionalTarget(app);
+      setPurposeInput('');
+      setPurposeMinutes(15);
+      return;
+    }
+
+    setVaultGateInfo({
+      app,
+      reason: decision.reason,
+      hardBlocked: decision.status === 'HARD_BLOCKED',
+    });
+  };
+
+  const handleConfirmIntentional = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!intentionalTarget) return;
+    const cleanPurpose = purposeInput.trim() || `Focused ${intentionalTarget.name} check`;
+    onStartIntentionalSession(intentionalTarget, purposeMinutes, cleanPurpose);
+    const launched = intentionalTarget;
+    setIntentionalTarget(null);
+    setLaunchedUtilityApp(launched);
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Top Minimalist OS Clock + Next Prayer Command Header */}
+      <section className="rpg-panel rpg-panel-cyan rounded-xl p-5 sm:p-6">
+        <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
+          <div>
+            <p className="text-xs font-semibold tracking-wider text-[#67E8F9]">
+              HUNTER&apos;S SYSTEM OS · {dateString}
+            </p>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <h1 className="tabular-num font-display text-4xl font-bold tracking-tight text-white sm:text-5xl">
+                {clockString}
+              </h1>
+              <span className="text-xs font-medium text-[#9FB0C2]">
+                {profile.hunterName} · <strong className="text-[#67E8F9]">{rank}</strong> · Lv.{' '}
+                <strong className="tabular-num text-white">{stats.level}</strong>
+              </span>
+            </div>
+          </div>
+
+          {/* Compact Telemetry Readout */}
+          <div className="flex flex-wrap items-center gap-4 border-t border-white/[0.08] pt-3.5 text-xs md:border-t-0 md:pt-0">
+            <div className="flex items-center gap-1.5 text-[#9FB0C2]">
+              <Flame className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
+              <span className="tabular-num font-semibold text-white">
+                {streak.currentStreak}d Streak
+              </span>
+            </div>
+            <span className="text-white/20" aria-hidden="true">
+              ·
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Coins
+                className={`h-4 w-4 ${inGoldDebt ? 'text-[#EF4444]' : 'text-[#EAB308]'}`}
+                aria-hidden="true"
+              />
+              <span
+                className={`tabular-num font-semibold ${
+                  inGoldDebt ? 'text-[#FCA5A5]' : 'text-[#FDE047]'
+                }`}
+              >
+                {stats.gold} G
+              </span>
+            </div>
+            <span className="text-white/20" aria-hidden="true">
+              ·
+            </span>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#9FB0C2] transition-colors hover:text-white"
+            >
+              <Sliders className="h-3.5 w-3.5 text-[#67E8F9]" aria-hidden="true" />
+              <span>App Tiers</span>
+            </button>
+          </div>
+        </div>
+
+        <SystemDivider glowTone="cyan" className="my-4" />
+
+        {/* Layer 0 Next Prayer Countdown Bar (1-Tap Log) */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Moon className="h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
+            <div className="text-xs">
+              <p className="font-semibold text-white">
+                Next Prayer:{' '}
+                <span className="text-[#FDE047]">
+                  {nextPrayer.nextPrayer} ({nextPrayer.timeLabel})
+                </span>
+              </p>
+              <p className="tabular-num mt-0.5 text-[#9FB0C2]">
+                {formatMinutesUntil(nextPrayer.minutesUntil)} ·{' '}
+                {nextPrayer.allCompletedToday
+                  ? 'All 5/5 prayers secured today'
+                  : stats.ibadahDebt > 0
+                    ? `${stats.ibadahDebt} Qada pending`
+                    : 'Layer 0 Ibadah Active'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {!nextPrayer.isCurrentPrayerLogged ? (
+              <SystemButton
+                glowTone="gold"
+                onClick={() => onTogglePrayer(nextPrayer.nextPrayer)}
+                className="min-h-[36px] px-3 py-1.5"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Log {nextPrayer.nextPrayer}</span>
+              </SystemButton>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#34D399]">
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{nextPrayer.nextPrayer} Logged</span>
+              </span>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Active Mode / Lock / Live App Session Banners */}
+      {(penaltyZone.isActive || curfewActive || liveSessions.length > 0) && (
+        <div className="flex flex-col gap-3">
+          {penaltyZone.isActive && (
+            <div className="rpg-panel rpg-panel-red flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3.5">
+              <div className="flex items-center gap-2.5 text-xs">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold text-[#FCA5A5]">Penalty Zone Active</p>
+                  <p className="text-[#9FB0C2]">
+                    Clear your Survival Quest or deploy Iron Will to restore full access.
+                  </p>
+                </div>
+              </div>
+              <SystemButton
+                glowTone="red"
+                variant="solid"
+                onClick={() => onNavigateTab(ActiveTab.QUESTS)}
+                className="min-h-[36px] px-3 py-1.5"
+              >
+                Open Quests
+              </SystemButton>
+            </div>
+          )}
+
+          {curfewActive && (
+            <div className="rpg-panel rpg-panel-gold flex items-center gap-2.5 rounded-xl px-4 py-3 text-xs">
+              <Shield className="h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
+              <p className="text-[#FDE047]">
+                <strong>Night Shutdown Curfew Active</strong> · Tier 3 Dopamine Vault apps are
+                sealed until wake-up.
+              </p>
+            </div>
+          )}
+
+          {liveSessions.map((session) => {
+            const remSec = Math.max(0, Math.floor((session.expiresAt - nowMs) / 1000));
+            return (
+              <div
+                key={session.id}
+                className="rpg-panel rpg-panel-green flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3"
+              >
+                <div className="flex items-center gap-2.5 text-xs">
+                  <Clock className="h-4 w-4 shrink-0 text-[#10B981]" aria-hidden="true" />
+                  <div>
+                    <p className="font-semibold text-[#6EE7B7]">
+                      {session.kind === 'GOLD_PASS'
+                        ? `Gold Pass Active · ${session.appName}`
+                        : session.kind === 'FREE_LEISURE'
+                          ? 'SEN Free Leisure Pass Active'
+                          : `Intentional Timebox · ${session.appName}`}
+                    </p>
+                    <p className="mt-0.5 text-[#9FB0C2]">
+                      {session.purpose} ·{' '}
+                      <strong className="tabular-num text-white">
+                        {formatCountdownMMSS(remSec)} left
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+                <SystemButton
+                  glowTone="gray"
+                  onClick={() => onEndAppSession(session.id)}
+                  className="min-h-[34px] px-3 py-1"
+                >
+                  End Pass
+                </SystemButton>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Main 2-Column Launcher Grid: Left (Pinned Mission + Core) · Right (3-Tier Phone Launcher) */}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        {/* Left (5/12): Today's Core + Pinned Dungeon Raid Launchpad */}
+        <div className="flex flex-col gap-5 lg:col-span-5">
+          {/* Today's Core Non-Negotiables Summary */}
+          <SystemCard glowTone={coreProgress.done === coreProgress.total ? 'green' : 'cyan'}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#67E8F9]">
+                  Daily Mandate
+                </p>
+                <h2 className="font-display mt-0.5 text-lg font-bold text-white">
+                  Core Discipline
+                </h2>
+              </div>
+              <span
+                className={`tabular-num font-display text-2xl font-bold ${
+                  coreProgress.done === coreProgress.total ? 'text-[#34D399]' : 'text-[#67E8F9]'
+                }`}
+              >
+                {coreProgress.done}/{coreProgress.total}
+              </span>
+            </div>
+
+            <div className="mt-3">
+              <SystemProgressBar
+                progress={coreProgress.total > 0 ? coreProgress.done / coreProgress.total : 0}
+                barTone={coreProgress.done === coreProgress.total ? 'green' : 'cyan'}
+                label="Mandatory daily core progress"
+              />
+            </div>
+
+            <div className="mt-4 flex items-center justify-between gap-2 text-xs">
+              <span className="text-[#9FB0C2]">
+                {coreProgress.missingIds.length === 0
+                  ? 'All mandatory pillars secured today.'
+                  : `${coreProgress.missingIds.length} pillar${coreProgress.missingIds.length === 1 ? '' : 's'} left before midnight.`}
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigateTab(ActiveTab.QUESTS)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-semibold text-[#67E8F9] hover:text-white"
+              >
+                <span>Quest Board</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </SystemCard>
+
+          {/* Pinned Dungeon (Real-Life Project) + Flexible Deep Raid Launcher */}
+          <SystemCard glowTone="cyan">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#67E8F9]">
+                  {pinnedDungeon ? `Active Gate · ${pinnedDungeon.rank}` : 'Focus Launchpad'}
+                </p>
+                <h2 className="font-display mt-0.5 truncate text-lg font-bold text-white">
+                  {pinnedDungeon ? pinnedDungeon.title : 'Solo Deep Focus Raid'}
+                </h2>
+              </div>
+              <Swords className="mt-1 h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+            </div>
+
+            {pinnedDungeon && (
+              <div className="mt-3">
+                <div className="mb-1.5 flex items-center justify-between text-xs text-[#9FB0C2]">
+                  <span>
+                    Floors Cleared:{' '}
+                    <strong className="tabular-num text-white">
+                      {pinnedDungeon.floors.filter((f) => f.completed).length}/
+                      {pinnedDungeon.floors.length}
+                    </strong>
+                  </span>
+                  <span className="tabular-num text-[#67E8F9]">
+                    {pinnedDungeon.focusedMinutesTotal}m focused
+                  </span>
+                </div>
+                <SystemProgressBar
+                  progress={
+                    pinnedDungeon.floors.length > 0
+                      ? pinnedDungeon.floors.filter((f) => f.completed).length /
+                        pinnedDungeon.floors.length
+                      : 0
+                  }
+                  barTone="cyan"
+                  label="Pinned dungeon progress"
+                />
+              </div>
+            )}
+
+            {/* Flexible 25m / 50m / 90m Raid Selector */}
+            <div className="mt-4 grid grid-cols-3 gap-1.5">
+              {RAID_DURATIONS.map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => setRaidDuration(mins)}
+                  className={`tabular-num cursor-pointer rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                    raidDuration === mins
+                      ? 'border-[#22D3EE]/70 bg-[#153142] text-[#67E8F9]'
+                      : 'border-white/[0.08] bg-[#0B121B] text-[#9FB0C2] hover:text-white'
+                  }`}
+                >
+                  {mins} min
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-3 flex flex-wrap gap-2">
+              <SystemButton
+                glowTone="cyan"
+                variant="solid"
+                onClick={() => onStartDeepRaid(raidDuration, pinnedDungeon)}
+                className="flex-1"
+              >
+                <Swords className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Enter {raidDuration}m Deep Raid</span>
+              </SystemButton>
+              <SystemButton
+                glowTone="gray"
+                onClick={() => onNavigateTab(ActiveTab.DUNGEONS)}
+              >
+                Gates
+              </SystemButton>
+            </div>
+          </SystemCard>
+        </div>
+
+        {/* Right (7/12): 3-Tier Distraction-Free System OS App Launcher */}
+        <SystemCard glowTone="gray" className="lg:col-span-7">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#67E8F9]">
+                System OS Launcher
+              </p>
+              <h2 className="font-display mt-0.5 text-lg font-bold text-white">
+                Intentional App Dock
+              </h2>
+              <p className="mt-0.5 text-xs text-[#9FB0C2]">
+                Zero notification badges. Every app follows your 3-tier discipline firewall.
+              </p>
+            </div>
+          </div>
+
+          <SystemDivider glowTone="gray" className="my-4" />
+
+          {/* Tier 1: Essential Tools (1-Tap Instant) */}
+          <div>
+            <div className="mb-2.5 flex items-center justify-between text-xs">
+              <span className="font-semibold text-white">Tier 1 · Essential Utilities</span>
+              <span className="text-[11px] text-[#34D399]">Instant 1-Tap</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {essentialApps.map((app) => (
+                <button
+                  key={app.id}
+                  type="button"
+                  onClick={() => handleTapApp(app)}
+                  className="rpg-stat-plate flex min-h-[48px] cursor-pointer flex-col items-start justify-center rounded-lg px-3.5 py-2.5 text-left transition-colors hover:border-[#22D3EE]/55"
+                >
+                  <span className="text-sm font-semibold text-white">{app.name}</span>
+                  <span className="text-[11px] text-[#9FB0C2]">{app.category}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <SystemDivider glowTone="gray" className="my-4" />
+
+          {/* Tier 2: Intentional Work & Comms (2-Sec Purpose + Timebox, 0 Gold) */}
+          <div>
+            <div className="mb-2.5 flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#67E8F9]">Tier 2 · Intentional Work</span>
+              <span className="text-[11px] text-[#9FB0C2]">2-Sec Purpose · 0 G</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {intentionalApps.map((app) => {
+                const activePass = liveSessions.find((s) => s.appId === app.id);
+                const remSec = activePass
+                  ? Math.max(0, Math.floor((activePass.expiresAt - nowMs) / 1000))
+                  : 0;
+                return (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => handleTapApp(app)}
+                    className={`flex min-h-[48px] cursor-pointer items-center justify-between rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                      activePass
+                        ? 'border-[#10B981]/50 bg-[#0E221D] text-white'
+                        : 'border-[#506E8A]/35 bg-[#101924] text-[#E6EEF5] hover:border-[#22D3EE]/60'
+                    }`}
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-white">{app.name}</p>
+                      <p className="text-[11px] text-[#9FB0C2]">
+                        {activePass ? activePass.purpose : app.category}
+                      </p>
+                    </div>
+                    <span
+                      className={`tabular-num text-xs font-semibold ${
+                        activePass ? 'text-[#34D399]' : 'text-[#67E8F9]'
+                      }`}
+                    >
+                      {activePass ? formatCountdownMMSS(remSec) : 'Timebox'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <SystemDivider glowTone="gray" className="my-4" />
+
+          {/* Tier 3: Dopamine Vault (Hidden by Default, Gold-Gated) */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowVaultApps((prev) => !prev)}
+              aria-expanded={showVaultApps}
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-[#EAB308]/25 bg-[#19150B] px-3.5 py-2.5 text-left transition-colors hover:border-[#EAB308]/55"
+            >
+              <div className="flex items-center gap-2 text-xs">
+                <Lock className="h-3.5 w-3.5 text-[#EAB308]" aria-hidden="true" />
+                <span className="font-semibold text-[#FDE047]">
+                  Tier 3 · Dopamine Vault ({vaultApps.length} Sealed)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-[#9FB0C2]">
+                <span>{showVaultApps ? 'Hide' : 'Inspect'}</span>
+                {showVaultApps ? (
+                  <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                )}
+              </div>
+            </button>
+
+            {showVaultApps && (
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {vaultApps.map((app) => {
+                  const activePass = liveSessions.find(
+                    (s) => s.appId === app.id || s.appId === 'ALL_VAULT',
+                  );
+                  const remSec = activePass
+                    ? Math.max(0, Math.floor((activePass.expiresAt - nowMs) / 1000))
+                    : 0;
+                  return (
+                    <button
+                      key={app.id}
+                      type="button"
+                      onClick={() => handleTapApp(app)}
+                      className={`flex min-h-[46px] cursor-pointer items-center justify-between rounded-lg border px-3.5 py-2 text-left transition-colors ${
+                        activePass
+                          ? 'border-[#10B981]/50 bg-[#0E221D]'
+                          : 'border-white/[0.08] bg-[#0B1018] hover:border-[#EAB308]/45'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {activePass ? (
+                          <Unlock className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5 text-[#677B8E]" aria-hidden="true" />
+                        )}
+                        <div>
+                          <p className="text-xs font-semibold text-white">{app.name}</p>
+                          <p className="text-[11px] text-[#677B8E]">{app.category}</p>
+                        </div>
+                      </div>
+                      <span
+                        className={`tabular-num text-xs font-semibold ${
+                          activePass ? 'text-[#34D399]' : 'text-[#EAB308]'
+                        }`}
+                      >
+                        {activePass
+                          ? formatCountdownMMSS(remSec)
+                          : `${app.passCostGold ?? 40} G`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </SystemCard>
+      </div>
+
+      {/* Tier 2 Intentional 2-Second Purpose & Timebox Modal */}
+      {intentionalTarget && (
+        <SystemDialog
+          title={`Open ${intentionalTarget.name}`}
+          subtitle="Tier 2 Intentional Gate · State your purpose & timebox (0 Gold)"
+          onDismiss={() => setIntentionalTarget(null)}
+        >
+          <form onSubmit={handleConfirmIntentional} className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="intentional-purpose" className="text-xs font-medium text-[#CBD5E1]">
+                What is your exact purpose?
+              </label>
+              <input
+                id="intentional-purpose"
+                type="text"
+                autoFocus
+                value={purposeInput}
+                onChange={(e) => setPurposeInput(e.target.value)}
+                placeholder={`e.g., Reply to client message on ${intentionalTarget.name}`}
+                className="w-full rounded-lg border border-white/12 bg-[#070C13] px-3.5 py-2.5 text-sm text-white placeholder:text-[#677B8E] focus:border-[#22D3EE] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <p className="mb-2 text-xs font-medium text-[#CBD5E1]">Timebox Duration</p>
+              <div className="grid grid-cols-3 gap-2">
+                {INTENTIONAL_MINUTES.map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    onClick={() => setPurposeMinutes(mins)}
+                    className={`tabular-num cursor-pointer rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                      purposeMinutes === mins
+                        ? 'border-[#22D3EE]/70 bg-[#153142] text-[#67E8F9]'
+                        : 'border-white/10 bg-[#0B121B] text-[#9FB0C2] hover:text-white'
+                    }`}
+                  >
+                    {mins} min
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-1 flex justify-end gap-2">
+              <SystemButton glowTone="gray" onClick={() => setIntentionalTarget(null)}>
+                Cancel
+              </SystemButton>
+              <SystemButton type="submit" glowTone="cyan" variant="solid">
+                Open for {purposeMinutes}m
+              </SystemButton>
+            </div>
+          </form>
+        </SystemDialog>
+      )}
+
+      {/* Tier 3 Dopamine Vault Gate Modal */}
+      {vaultGateInfo && (
+        <SystemDialog
+          title={`${vaultGateInfo.app.name} Sealed`}
+          subtitle="Tier 3 Dopamine Vault Firewall"
+          onDismiss={() => setVaultGateInfo(null)}
+        >
+          <div className="flex flex-col gap-4">
+            <div className="flex items-start gap-3 rounded-lg border border-[#EAB308]/35 bg-[#1D1709] p-4 text-xs">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
+              <div>
+                <p className="font-semibold text-[#FDE047]">Access Blocked by System OS</p>
+                <p className="mt-1 leading-relaxed text-[#CBD5E1]">{vaultGateInfo.reason}</p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <SystemButton glowTone="gray" onClick={() => setVaultGateInfo(null)}>
+                Stay Focused
+              </SystemButton>
+              {!vaultGateInfo.hardBlocked && (
+                <SystemButton
+                  glowTone="gold"
+                  variant="solid"
+                  onClick={() => {
+                    setVaultGateInfo(null);
+                    onNavigateTab(ActiveTab.SHOP);
+                  }}
+                >
+                  Open System Shop
+                </SystemButton>
+              )}
+            </div>
+          </div>
+        </SystemDialog>
+      )}
+
+      {/* Clean Distraction-Free App Launch Confirmation Dialog (Web Preview OS Simulation) */}
+      {launchedUtilityApp && (
+        <SystemDialog
+          title={`${launchedUtilityApp.name} Launched`}
+          subtitle={`${launchedUtilityApp.tier === 'ESSENTIAL' ? 'Tier 1 Essential Utility' : launchedUtilityApp.tier === 'INTENTIONAL' ? 'Tier 2 Intentional Session Active' : 'Tier 3 Gold Pass Active'}`}
+          onDismiss={() => setLaunchedUtilityApp(null)}
+        >
+          <div className="flex flex-col gap-4 text-xs text-[#9FB0C2]">
+            <p className="leading-relaxed">
+              In the native Android System OS Launcher (Phase 2), tapping{' '}
+              <strong className="text-white">{launchedUtilityApp.name}</strong> opens the real app
+              directly while keeping all distractions silenced in the background.
+            </p>
+            <div className="flex justify-end">
+              <SystemButton
+                glowTone="cyan"
+                variant="solid"
+                onClick={() => setLaunchedUtilityApp(null)}
+              >
+                Return to System OS
+              </SystemButton>
+            </div>
+          </div>
+        </SystemDialog>
+      )}
+    </div>
+  );
+}

@@ -4,6 +4,8 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.sololevelingproductivity.config.QuestDifficulty
 import com.example.sololevelingproductivity.config.StatType
+import com.example.sololevelingproductivity.logic.ActivityLevel
+import com.example.sololevelingproductivity.logic.ProfileEngine
 
 @Entity(tableName = "character_stats")
 data class CharacterStatsEntity(
@@ -18,7 +20,8 @@ data class CharacterStatsEntity(
     val sen: Int,
     val equippedTitle: String,
     val ibadahDebt: Int = 0,
-    val isGoldFrozen: Boolean = false
+    val isGoldFrozen: Boolean = false,
+    val vitShieldsUsed: Int = 0
 )
 
 @Entity(tableName = "ibadah_tracking")
@@ -29,7 +32,8 @@ data class IbadahEntity(
     val asrCompleted: Boolean,
     val maghribCompleted: Boolean,
     val ishaCompleted: Boolean,
-    val qadaRequired: Int // Number of missed prayers needing make-up
+    val qadaRequired: Int, // Number of missed prayers needing make-up
+    val evaluated: Boolean = false
 )
 
 @Entity(tableName = "quests")
@@ -50,5 +54,93 @@ data class RewardEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val name: String,
     val goldCost: Int,
-    val purchaseCount: Int
+    val purchaseCount: Int,
+    val presetCode: String? = null
+)
+
+@Entity(tableName = "hunter_profile")
+data class HunterProfileEntity(
+    @PrimaryKey val id: Int = 1,
+    val weightKg: Double = ProfileEngine.DEFAULT_WEIGHT_KG,
+    val activityLevel: String = ActivityLevel.SEDENTARY.name,
+    val startingStepBaseline: Int = ProfileEngine.DEFAULT_STEP_BASELINE,
+    val bedtimeHour: Int = ProfileEngine.DEFAULT_BEDTIME_HOUR,
+    val bedtimeMinute: Int = ProfileEngine.DEFAULT_BEDTIME_MINUTE,
+    val sleepDurationHours: Int = ProfileEngine.DEFAULT_SLEEP_HOURS,
+    val stepCurrentTarget: Int = ProfileEngine.DEFAULT_STEP_BASELINE,
+    val stepConsecutiveCompletions: Int = 0,
+    val latitude: Double = ProfileEngine.DEFAULT_LATITUDE,
+    val longitude: Double = ProfileEngine.DEFAULT_LONGITUDE,
+    val locationLabel: String = ProfileEngine.DEFAULT_LOCATION_LABEL,
+    val calculationMethod: String = ProfileEngine.DEFAULT_CALC_METHOD,
+    val onboardingCompleted: Boolean = false
+)
+
+@Entity(tableName = "daily_core_quests")
+data class DailyCoreEntity(
+    @PrimaryKey val date: String,
+    val c1SkyCondition: String = "CLEAR",
+    val c1MinutesLogged: Int = 0,
+    val c1Completed: Boolean = false,
+    val c2WaterLoggedMl: Int = 0,
+    val c2SaltLogged: Boolean = false,
+    val c2Completed: Boolean = false,
+    val c3EarlyCaffeineLogged: Boolean = false,
+    val c3Completed: Boolean = false,
+    val p1DayType: String = "A",
+    val p1Set1Done: Boolean = false,
+    val p1Set2Done: Boolean = false,
+    val p1Set3Done: Boolean = false,
+    val p1Completed: Boolean = false,
+    val p2TargetSteps: Int = 5000,
+    val p2StepsLogged: Int = 0,
+    val p2SedentaryBreaks: Int = 0,
+    val p2Completed: Boolean = false,
+    val f1FocusedMinutes: Int = 0,
+    val f1GoldMinted: Int = 0,
+    val f1Completed: Boolean = false,
+    val f2Completed: Boolean = false,
+    val r1WarmFilterOn: Boolean = false,
+    val r1Completed: Boolean = false,
+    val r2BrainDumpNote: String = "",
+    val r2Completed: Boolean = false,
+    val r3GrayscaleActive: Boolean = false,
+    val r3PcShutdownVerified: Boolean = false,
+    val r3Completed: Boolean = false,
+    val freeDistractionMinutesUsed: Int = 0,
+    val evaluated: Boolean = false
+)
+
+@Entity(tableName = "penalty_zone")
+data class PenaltyZoneEntity(
+    @PrimaryKey val id: Int = 1,
+    val isActive: Boolean = false,
+    val sourceDate: String = "",
+    val activeDate: String = "",
+    val failedCount: Int = 0,
+    val goldPenaltyApplied: Int = 0,
+    val decayedSen: Int = 0,
+    val extendedLockoutLifted: Boolean = true,
+    val survivalQuestCompleted: Boolean = false,
+    val survivalSquatsDone: Int = 0
+)
+
+@Entity(tableName = "biomarkers")
+data class BiomarkerEntity(
+    @PrimaryKey val id: Int = 1,
+    val restingHeartRateBpm: Int? = null,
+    val vo2Max: Int? = null,
+    val maxPlankSeconds: Int? = null,
+    val bestFocusMinutes: Int = 0,
+    val lastUpdatedDate: String? = null
+)
+
+@Entity(tableName = "system_history")
+data class SystemHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val timestamp: Long,
+    val date: String,
+    val category: String,
+    val severity: String,
+    val message: String
 )
