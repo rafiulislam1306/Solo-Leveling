@@ -21,15 +21,19 @@ import {
 import {
   ActiveAppSession,
   ActiveTab,
+  AdaptiveCoachState,
   CharacterStats,
+  DailyCoachPlan,
   DailyCoreRecord,
   DungeonProject,
+  EnergyMode,
   HunterProfile,
   IbadahRecord,
   ManagedApp,
   PenaltyZoneState,
   PrayerName,
   SleepWakeState,
+  SpiralTrigger,
   StreakState,
   UserSettings,
 } from '../types/system';
@@ -59,6 +63,8 @@ import {
   SystemProgressBar,
 } from '../components/SystemComponents';
 import { SettingsTab } from '../components/SettingsModal';
+import { AdaptiveCoachCard } from '../components/AdaptiveCoachCard';
+import { computeSleepWindowHours } from '../logic/adaptiveCoachEngine';
 
 interface OsHomeScreenProps {
   stats: CharacterStats;
@@ -88,9 +94,21 @@ interface OsHomeScreenProps {
   onNavigateTab: (tab: ActiveTab) => void;
   onOpenSettings: (section?: SettingsTab) => void;
   onOpenMorningBriefing: () => void;
+  coach: AdaptiveCoachState;
+  planToday: DailyCoachPlan;
+  dailyCoreByDate: Record<string, DailyCoreRecord>;
+  todayStr: string;
+  onSetEnergyMode: (mode: EnergyMode) => void;
+  onIncrementOutreach: (delta: number) => void;
+  onUpdateMorningStep: (step: string) => void;
+  onLockNightMission: (tomorrowStep: string) => void;
+  onHonorSleepCutoff: () => void;
+  onStartPlannedLeisure: (minutes: number) => void;
+  onOpenPauseSpiral: () => void;
+  onDismissWelcomeBack: (reason: SpiralTrigger | null, startTenMinRestart?: boolean) => void;
 }
 
-const RAID_DURATIONS = [25, 50, 90] as const;
+const RAID_DURATIONS = [10, 25, 50, 90] as const;
 const INTENTIONAL_MINUTES = [5, 15, 30] as const;
 
 export function OsHomeScreen({
@@ -121,6 +139,18 @@ export function OsHomeScreen({
   onNavigateTab,
   onOpenSettings,
   onOpenMorningBriefing,
+  coach,
+  planToday,
+  dailyCoreByDate,
+  todayStr,
+  onSetEnergyMode,
+  onIncrementOutreach,
+  onUpdateMorningStep,
+  onLockNightMission,
+  onHonorSleepCutoff,
+  onStartPlannedLeisure,
+  onOpenPauseSpiral,
+  onDismissWelcomeBack,
 }: OsHomeScreenProps) {
   const [now, setNow] = useState<Date>(() => new Date());
   const [raidDuration, setRaidDuration] = useState<number>(25);
@@ -146,21 +176,45 @@ export function OsHomeScreen({
   const rank = getHunterRank(stats.level);
   const inGoldDebt = stats.gold < 0;
   const penaltyLockoutActive = isExtendedLockoutActive(penaltyZone);
+  const effectiveScheduleProfile = useMemo(() => {
+    if (settings.coachingMode !== 'ADAPTIVE_COACH') return profile;
+    return {
+      ...profile,
+      bedtime: coach.mission.bedCutoff24,
+      sleepHours: computeSleepWindowHours(coach.mission.bedCutoff24, coach.mission.wakeTarget24),
+    };
+  }, [settings.coachingMode, profile, coach.mission.bedCutoff24, coach.mission.wakeTarget24]);
+
   const bioSchedule = useMemo(
-    () => computeBiologicalSchedule(profile.bedtime, profile.sleepHours, penaltyLockoutActive),
-    [profile.bedtime, profile.sleepHours, penaltyLockoutActive],
+    () =>
+      computeBiologicalSchedule(
+        effectiveScheduleProfile.bedtime,
+        effectiveScheduleProfile.sleepHours,
+        penaltyLockoutActive,
+      ),
+    [effectiveScheduleProfile.bedtime, effectiveScheduleProfile.sleepHours, penaltyLockoutActive],
   );
   const hydrationPlan = useMemo(
     () => computeAdjustedHydrationPlan(profile.weightKg, profile.activityLevel, profile.climate),
     [profile.weightKg, profile.activityLevel, profile.climate],
   );
   const curfewActive = useMemo(
-    () => isCurfewWindowActive(profile.bedtime, profile.sleepHours, now),
-    [profile.bedtime, profile.sleepHours, now],
+    () =>
+      isCurfewWindowActive(
+        effectiveScheduleProfile.bedtime,
+        effectiveScheduleProfile.sleepHours,
+        now,
+      ),
+    [effectiveScheduleProfile.bedtime, effectiveScheduleProfile.sleepHours, now],
   );
   const wakeAnchors = useMemo(
-    () => computeLiveWakeAnchors(sleepWake.todaySession, profile, bioSchedule.morningBootHours),
-    [sleepWake.todaySession, profile, bioSchedule.morningBootHours],
+    () =>
+      computeLiveWakeAnchors(
+        sleepWake.todaySession,
+        effectiveScheduleProfile,
+        bioSchedule.morningBootHours,
+      ),
+    [sleepWake.todaySession, effectiveScheduleProfile, bioSchedule.morningBootHours],
   );
   const morningBootActive = useMemo(
     () =>
@@ -334,48 +388,52 @@ export function OsHomeScreen({
           </div>
         </div>
 
-        <SystemDivider glowTone="cyan" className="my-4" />
+        {settings.ibadahEnabled && (
+          <>
+            <SystemDivider glowTone="cyan" className="my-4" />
 
-        {/* Layer 0 Next Prayer Countdown Bar (1-Tap Log) */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Moon className="h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
-            <div className="text-xs">
-              <p className="font-semibold text-white">
-                Next Prayer:{' '}
-                <span className="text-[#FDE047]">
-                  {nextPrayer.nextPrayer} ({nextPrayer.timeLabel})
-                </span>
-              </p>
-              <p className="tabular-num mt-0.5 text-[#9FB0C2]">
-                {formatMinutesUntil(nextPrayer.minutesUntil)} ·{' '}
-                {nextPrayer.allCompletedToday
-                  ? 'All 5/5 prayers secured today'
-                  : stats.ibadahDebt > 0
-                    ? `${stats.ibadahDebt} Qada pending`
-                    : 'Layer 0 Ibadah Active'}
-              </p>
+            {/* Layer 0 Next Prayer Countdown Bar (1-Tap Log) */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Moon className="h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
+                <div className="text-xs">
+                  <p className="font-semibold text-white">
+                    Next Prayer:{' '}
+                    <span className="text-[#FDE047]">
+                      {nextPrayer.nextPrayer} ({nextPrayer.timeLabel})
+                    </span>
+                  </p>
+                  <p className="tabular-num mt-0.5 text-[#9FB0C2]">
+                    {formatMinutesUntil(nextPrayer.minutesUntil)} ·{' '}
+                    {nextPrayer.allCompletedToday
+                      ? 'All 5/5 prayers secured today'
+                      : stats.ibadahDebt > 0
+                        ? `${stats.ibadahDebt} Qada pending`
+                        : 'Layer 0 Ibadah Active'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {!nextPrayer.isCurrentPrayerLogged ? (
+                  <SystemButton
+                    glowTone="gold"
+                    onClick={() => onTogglePrayer(nextPrayer.nextPrayer)}
+                    className="min-h-[36px] px-3 py-1.5"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Log {nextPrayer.nextPrayer}</span>
+                  </SystemButton>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#34D399]">
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{nextPrayer.nextPrayer} Logged</span>
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!nextPrayer.isCurrentPrayerLogged ? (
-              <SystemButton
-                glowTone="gold"
-                onClick={() => onTogglePrayer(nextPrayer.nextPrayer)}
-                className="min-h-[36px] px-3 py-1.5"
-              >
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Log {nextPrayer.nextPrayer}</span>
-              </SystemButton>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#34D399]">
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{nextPrayer.nextPrayer} Logged</span>
-              </span>
-            )}
-          </div>
-        </div>
+          </>
+        )}
 
         {/* Automatic Sleep & Wake Synchronization Strip */}
         <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.07] pt-3.5 text-xs">
@@ -430,10 +488,33 @@ export function OsHomeScreen({
         </div>
       </section>
 
+      {/* Adaptive Coach Command Hub (Default Mode) */}
+      {settings.coachingMode === 'ADAPTIVE_COACH' && (
+        <AdaptiveCoachCard
+          coach={coach}
+          planToday={planToday}
+          dailyCoreToday={dailyCoreToday}
+          dailyCoreByDate={dailyCoreByDate}
+          todayStr={todayStr}
+          onSetEnergyMode={onSetEnergyMode}
+          onIncrementOutreach={onIncrementOutreach}
+          onUpdateMorningStep={onUpdateMorningStep}
+          onLockNightMission={onLockNightMission}
+          onHonorSleepCutoff={onHonorSleepCutoff}
+          onStartPlannedLeisure={onStartPlannedLeisure}
+          onStartQuickStrike={(mins) => onStartDeepRaid(mins, pinnedDungeon)}
+          onOpenPauseSpiral={onOpenPauseSpiral}
+          onDismissWelcomeBack={onDismissWelcomeBack}
+        />
+      )}
+
       {/* Active Mode / Lock / Live App Session Banners */}
-      {(penaltyZone.isActive || curfewActive || morningBootActive || liveSessions.length > 0) && (
+      {((settings.coachingMode === 'STRICT_SYSTEM' && penaltyZone.isActive) ||
+        curfewActive ||
+        morningBootActive ||
+        liveSessions.length > 0) && (
         <div className="flex flex-col gap-3">
-          {penaltyZone.isActive && (
+          {settings.coachingMode === 'STRICT_SYSTEM' && penaltyZone.isActive && (
             <div className="rpg-panel rpg-panel-red flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3.5">
               <div className="flex items-center gap-2.5 text-xs">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
@@ -498,7 +579,7 @@ export function OsHomeScreen({
                       {session.kind === 'GOLD_PASS'
                         ? `Gold Pass Active · ${session.appName}`
                         : session.kind === 'FREE_LEISURE'
-                          ? 'SEN Free Leisure Pass Active'
+                          ? `Planned Leisure Active · ${session.appName}`
                           : `Intentional Timebox · ${session.appName}`}
                     </p>
                     <p className="mt-0.5 text-[#9FB0C2]">
@@ -706,8 +787,8 @@ export function OsHomeScreen({
               </div>
             )}
 
-            {/* Flexible 25m / 50m / 90m Raid Selector */}
-            <div className="mt-4 grid grid-cols-3 gap-1.5">
+            {/* Flexible 10m Quick-Strike / 25m / 50m / 90m Raid Selector */}
+            <div className="mt-4 grid grid-cols-4 gap-1.5">
               {RAID_DURATIONS.map((mins) => (
                 <button
                   key={mins}

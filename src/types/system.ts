@@ -163,10 +163,79 @@ export type CorePillarId =
   | 'WARM_LIGHT'
   | 'MORNING_BOOT';
 
+export interface BackgroundSettings {
+  notificationsEnabled: boolean;
+  prayerAlertsEnabled: boolean;
+  timerAlertsEnabled: boolean;
+  sessionExpiryAlertsEnabled: boolean;
+  curfewAlertsEnabled: boolean;
+  wakeLockDuringRaid: boolean;
+  appBadgeEnabled: boolean;
+}
+
+export type CoachingMode = 'ADAPTIVE_COACH' | 'STRICT_SYSTEM';
+
+export type EnergyMode = 'HIGH' | 'NORMAL' | 'LOW';
+
+export type SpiralTrigger =
+  | 'OVERWHELMED'
+  | 'BORED_SCROLL'
+  | 'ARGUMENT_STRESS'
+  | 'MONEY_WORRY'
+  | 'NO_PLAN'
+  | 'EXHAUSTED';
+
+export type SpiralActionTaken = 'MICRO_WIN_5M' | 'COOLDOWN_15M' | 'STEP_AWAY';
+
+export interface SpiralLogEntry {
+  id: string;
+  date: string;
+  timestamp: number;
+  trigger: SpiralTrigger;
+  actionTaken: SpiralActionTaken;
+}
+
+export interface PrimaryMissionConfig {
+  title: string;
+  dailyOutreachTarget: number;
+  wakeTarget24: string; // e.g. "06:00"
+  bedCutoff24: string; // e.g. "00:30"
+  officeWindowLabel: string; // e.g. "10:00 AM – 6:00 PM"
+}
+
+export interface DailyCoachPlan {
+  date: string;
+  energyMode: EnergyMode;
+  morningStep: string;
+  tomorrowStep: string;
+  outreachDone: number;
+  plannedLeisureMinutes: number;
+  plannedLeisureUsed: boolean;
+  nightLockCompleted: boolean;
+  cutoffHonored: boolean;
+}
+
+export interface WelcomeBackState {
+  missedDaysCount: number;
+  lastActiveDate: string;
+  dismissed: boolean;
+  loggedReason: SpiralTrigger | null;
+}
+
+export interface AdaptiveCoachState {
+  mission: PrimaryMissionConfig;
+  dailyPlansByDate: Record<string, DailyCoachPlan>;
+  spiralLogs: SpiralLogEntry[];
+  welcomeBack: WelcomeBackState | null;
+}
+
 export interface UserSettings {
   audioEnabled: boolean;
   hapticsEnabled: boolean;
   mandatoryCoreIds: CorePillarId[];
+  background: BackgroundSettings;
+  coachingMode: CoachingMode;
+  ibadahEnabled: boolean;
 }
 
 export interface StreakState {
@@ -486,4 +555,5 @@ export interface PersistedSystemState {
   streak: StreakState;
   activeTimers: ActiveTimersState;
   sleepWake: SleepWakeState;
+  coach: AdaptiveCoachState;
 }

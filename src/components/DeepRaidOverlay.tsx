@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, Coins, ShieldAlert, Sparkles, Swords } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Coins, ShieldAlert, Sparkles, Sun, Swords } from 'lucide-react';
 import { DAILY_CORE_CONSTANTS, calculateDeepRaidGold } from '../logic/dailyCoreEngine';
 import { formatCountdownMMSS, getRemainingSecondsFromTimer } from '../logic/systemOsEngine';
+import {
+  WakeLockSentinelLike,
+  acquireScreenWakeLock,
+  releaseScreenWakeLock,
+} from '../logic/backgroundRuntime';
 import { CircularProgressRing, SystemButton, SystemDivider } from './SystemComponents';
 import dungeonPortalImg from '../assets/images/dungeon_gate_portal_1795812025664.jpg';
 
@@ -12,6 +17,7 @@ interface DeepRaidOverlayProps {
   activeFloorTitle?: string | null;
   intFocusMultiplier?: number;
   goldRushActive?: boolean;
+  wakeLockEnabled?: boolean;
   onCompleteRaid: (focusedMinutes: number) => void;
   onConfirmBailout: (elapsedMinutes: number, reason: string) => void;
 }
@@ -25,6 +31,7 @@ export function DeepRaidOverlay({
   activeFloorTitle = null,
   intFocusMultiplier = 1,
   goldRushActive = false,
+  wakeLockEnabled = true,
   onCompleteRaid,
   onConfirmBailout,
 }: DeepRaidOverlayProps) {
@@ -37,6 +44,8 @@ export function DeepRaidOverlay({
   );
   const [bailoutReason, setBailoutReason] = useState('');
   const [completedTriggered, setCompletedTriggered] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -44,6 +53,42 @@ export function DeepRaidOverlay({
     }, 1000);
     return () => window.clearInterval(interval);
   }, []);
+
+  // Keep screen awake during active Deep Raid (re-acquires cleanly when tab returns)
+  useEffect(() => {
+    if (!wakeLockEnabled) {
+      setWakeLockActive(false);
+      return;
+    }
+    let cancelled = false;
+    const requestLock = async () => {
+      const sentinel = await acquireScreenWakeLock();
+      if (cancelled) {
+        await releaseScreenWakeLock(sentinel);
+        return;
+      }
+      wakeLockRef.current = sentinel;
+      setWakeLockActive(Boolean(sentinel));
+      sentinel?.addEventListener?.('release', () => {
+        if (!cancelled) setWakeLockActive(false);
+      });
+    };
+
+    void requestLock();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void requestLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      void releaseScreenWakeLock(wakeLockRef.current);
+      wakeLockRef.current = null;
+    };
+  }, [wakeLockEnabled]);
 
   const remainingSeconds = getRemainingSecondsFromTimer(startedAt, targetSeconds, nowMs);
   const elapsedSeconds = Math.max(0, targetSeconds - remainingSeconds);
@@ -130,6 +175,12 @@ export function DeepRaidOverlay({
             <p className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-[#FDE047]">
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Gold Rush Elixir Active · 2x Focus Gold</span>
+            </p>
+          )}
+          {wakeLockActive && (
+            <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#67E8F9]/90">
+              <Sun className="h-3 w-3" aria-hidden="true" />
+              <span>Screen Wake Lock Active</span>
             </p>
           )}
         </div>

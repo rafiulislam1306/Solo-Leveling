@@ -12,6 +12,7 @@ import {
   ActiveBuffsInventory,
   ActiveStatPerks,
   ActiveTimersState,
+  CoachingMode,
   CorePillarId,
   DailyCoreRecord,
   HunterProfile,
@@ -60,6 +61,9 @@ interface QuestScreenProps {
   rpgBuffs: ActiveBuffsInventory;
   mandatoryCoreIds: CorePillarId[];
   activeTimers: ActiveTimersState;
+  coachingMode: CoachingMode;
+  ibadahEnabled: boolean;
+  onOpenSettings: () => void;
   onTogglePrayer: (prayer: PrayerName) => void;
   onFinalizeIbadahDay: () => void;
   onUpdatePrayerSettings: (settings: PrayerLocationSettings) => void;
@@ -554,6 +558,9 @@ export function QuestScreen({
   rpgBuffs,
   mandatoryCoreIds,
   activeTimers,
+  coachingMode,
+  ibadahEnabled,
+  onOpenSettings,
   onTogglePrayer,
   onFinalizeIbadahDay,
   onUpdatePrayerSettings,
@@ -619,24 +626,26 @@ export function QuestScreen({
         </SystemButton>
       </header>
 
-      {/* Penalty Zone Alert Banner (with VIT Shield, Iron Will & Timestamped Meditation) */}
-      <PenaltyZoneCard
-        penaltyZone={penaltyZone}
-        currentGold={userGold}
-        morningBootWindowLabel={`${schedule.wakeUp} – ${schedule.morningBootEnd}`}
-        survivalSquatTarget={perks.survivalSquatTarget}
-        survivalMeditationSeconds={perks.survivalMeditationSeconds}
-        vitDetoxSpeedBonusPercent={perks.vitDetoxSpeedBonusPercent}
-        vitAvailableShields={perks.vitAvailableShields}
-        ironWillCharges={rpgBuffs.ironWillCharges}
-        meditationTimer={activeTimers.meditation}
-        onAddSquats={onAddSurvivalSquats}
-        onStartMeditationTimer={onStartMeditationTimer}
-        onCancelMeditationTimer={onCancelMeditationTimer}
-        onCompleteSurvival={onCompleteSurvivalQuest}
-        onDeployVitShield={onDeployVitShield}
-        onDeployIronWill={onDeployIronWill}
-      />
+      {/* Penalty Zone Alert Banner (Strict Hunter mode only) */}
+      {coachingMode === 'STRICT_SYSTEM' && (
+        <PenaltyZoneCard
+          penaltyZone={penaltyZone}
+          currentGold={userGold}
+          morningBootWindowLabel={`${schedule.wakeUp} – ${schedule.morningBootEnd}`}
+          survivalSquatTarget={perks.survivalSquatTarget}
+          survivalMeditationSeconds={perks.survivalMeditationSeconds}
+          vitDetoxSpeedBonusPercent={perks.vitDetoxSpeedBonusPercent}
+          vitAvailableShields={perks.vitAvailableShields}
+          ironWillCharges={rpgBuffs.ironWillCharges}
+          meditationTimer={activeTimers.meditation}
+          onAddSquats={onAddSurvivalSquats}
+          onStartMeditationTimer={onStartMeditationTimer}
+          onCancelMeditationTimer={onCancelMeditationTimer}
+          onCompleteSurvival={onCompleteSurvivalQuest}
+          onDeployVitShield={onDeployVitShield}
+          onDeployIronWill={onDeployIronWill}
+        />
+      )}
 
       {/* Desktop 2-Column Command Grid */}
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
@@ -674,18 +683,43 @@ export function QuestScreen({
           />
         </div>
 
-        {/* Right (5/12): Layer 0 Ibadah + Layer 2 Custom Quests */}
+        {/* Right (5/12): Layer 0 Ibadah (when enabled) + Layer 2 Custom Quests */}
         <div className="flex flex-col gap-6 lg:col-span-5">
-          <IbadahFoundationCard
-            ibadahToday={ibadahToday}
-            prayerTimes={prayerTimes}
-            prayerSettings={prayerSettings}
-            ibadahDebt={ibadahDebt}
-            onTogglePrayer={onTogglePrayer}
-            onFinalizeIbadahDay={onFinalizeIbadahDay}
-            onOpenSettings={() => setShowLocationDialog(true)}
-            onCompleteQada={onCompleteQada}
-          />
+          {ibadahEnabled ? (
+            <IbadahFoundationCard
+              ibadahToday={ibadahToday}
+              prayerTimes={prayerTimes}
+              prayerSettings={prayerSettings}
+              ibadahDebt={ibadahDebt}
+              onTogglePrayer={onTogglePrayer}
+              onFinalizeIbadahDay={onFinalizeIbadahDay}
+              onOpenSettings={() => setShowLocationDialog(true)}
+              onCompleteQada={onCompleteQada}
+            />
+          ) : (
+            <SystemCard glowTone="gray">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Moon className="mt-0.5 h-4 w-4 shrink-0 text-[#677B8E]" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-white">
+                      Layer 0 · Ibadah Paused
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#9FB0C2]">
+                      On hold while you focus on your primary mission. Resume anytime in Settings.
+                    </p>
+                  </div>
+                </div>
+                <SystemButton
+                  glowTone="gray"
+                  onClick={onOpenSettings}
+                  className="min-h-[34px] shrink-0 px-3 py-1 text-xs"
+                >
+                  Resume
+                </SystemButton>
+              </div>
+            </SystemCard>
+          )}
 
           <SystemCard glowTone="cyan">
             <div className="flex items-center justify-between gap-2">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckSquare,
@@ -15,15 +15,19 @@ import {
   AppTier,
   BiomarkerAssessment,
   DungeonProject,
+  EnergyMode,
   HunterProfile,
   HunterTierRank,
   ManagedApp,
   PersistedSystemState,
   PrayerLocationSettings,
   PrayerName,
+  PrimaryMissionConfig,
   QuestDifficulty,
   RpgShopItemId,
   SkyCondition,
+  SpiralActionTaken,
+  SpiralTrigger,
   StatType,
   SurvivalOption,
   SystemNotification,
@@ -75,12 +79,19 @@ import {
   finalizeDailyCoreWithPolicy,
   purchaseRpgShopItem,
   toggleDungeonFloorAction,
+  updateConsistencyStreak,
 } from './logic/systemOsEngine';
+import {
+  computeSleepWindowHours,
+  createDefaultDailyCoachPlan,
+  dismissWelcomeBackWithReason,
+  evaluateCoachPillars,
+  logSpiralIntervention,
+} from './logic/adaptiveCoachEngine';
 import { playSystemChime, triggerHaptic } from './logic/soundEngine';
 import { getFormattedPrayerTimes } from './logic/prayerTimeCalculator';
 import {
   exportStateToBackupJson,
-  hydrateAndRolloverState,
   importStateFromBackupJson,
   loadPersistedStateWithNotifications,
   resetToZeroState,
@@ -89,9 +100,21 @@ import {
 import {
   adjustSleepWakeSession,
   buildBaselinePreviewSession,
-  detectAutomaticSleepWake,
-  formatTime12hFromMs,
 } from './logic/sleepWakeEngine';
+import {
+  computeAppBadgeCount,
+  evaluateBackgroundAlerts,
+  reconcileStateOnResume,
+} from './logic/backgroundEngine';
+import {
+  createCrossTabSync,
+  dispatchOsNotification,
+  flushLastActiveTimestamp,
+  loadSentAlertKeys,
+  requestPersistentStorage,
+  saveSentAlertKeys,
+  syncAppBadge,
+} from './logic/backgroundRuntime';
 import { computeBiologicalSchedule } from './logic/profileEngine';
 import { isExtendedLockoutActive } from './logic/penaltyEngine';
 import { DeepRaidOverlay } from './components/DeepRaidOverlay';
@@ -102,6 +125,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { ProfileCalibrationDialog } from './components/ProfileCalibrationDialog';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { SystemAwakeningModal } from './components/SystemAwakeningModal';
+import { PauseSpiralModal } from './components/PauseSpiralModal';
 import { OsHomeScreen } from './screens/OsHomeScreen';
 import { StatusScreen } from './screens/StatusScreen';
 import { QuestScreen } from './screens/QuestScreen';
@@ -169,6 +193,7 @@ export function App() {
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('GENERAL');
   const [manualBriefingOpen, setManualBriefingOpen] = useState<boolean>(false);
+  const [showPauseSpiral, setShowPauseSpiral] = useState<boolean>(false);
 
   const openSettingsAt = (tab: SettingsTab = 'GENERAL') => {
     setSettingsInitialTab(tab);
@@ -180,47 +205,88 @@ export function App() {
     [todayStr, persisted.prayerSettings],
   );
 
-  // Persist every state change to localStorage
+  const persistedRef = useRef<PersistedSystemState>(persisted);
+  persistedRef.current = persisted;
+  const todayStrRef = useRef<string>(todayStr);
+  todayStrRef.current = todayStr;
+  const prayerTimesRef = useRef(prayerTimes);
+  prayerTimesRef.current = prayerTimes;
+  const sentAlertKeysRef = useRef<string[]>(loadSentAlertKeys());
+  const crossTabSyncRef = useRef<ReturnType<typeof createCrossTabSync> | null>(null);
+  const suppressBroadcastRef = useRef<boolean>(false);
+
+  // Persist every state change to localStorage & notify any sibling open tabs
   useEffect(() => {
     savePersistedState(persisted);
+    if (suppressBroadcastRef.current) {
+      suppressBroadcastRef.current = false;
+      return;
+    }
+    crossTabSyncRef.current?.broadcast(Date.now());
   }, [persisted]);
 
-  // Live Midnight Rollover + Expired App Session Cleanup (runs every 30s)
+  // Request persistent storage once silently so mobile browsers don't evict offline PWA state
   useEffect(() => {
-    const id = window.setInterval(() => {
-      const currentDay = getLocalDateString();
-      const nowMs = Date.now();
-      if (currentDay !== todayStr) {
-        setTodayStr(currentDay);
-        setPersisted((prev) => {
-          const rolled = hydrateAndRolloverState(prev, new Date(nowMs));
-          if (rolled.startupNotification) {
-            setNotification(rolled.startupNotification);
-          }
-          return rolled.state;
-        });
-      } else {
-        setPersisted((prev) => {
-          const hasExpired = prev.activeAppSessions.some((s) => s.expiresAt <= nowMs);
-          if (!hasExpired) return prev;
-          return {
-            ...prev,
-            activeAppSessions: prev.activeAppSessions.filter((s) => s.expiresAt > nowMs),
-          };
-        });
-      }
-    }, 30000);
-    return () => window.clearInterval(id);
-  }, [todayStr]);
+    void requestPersistentStorage();
+  }, []);
 
-  // Passive Sleep & Wake Heartbeat + Visibility Return Auto-Detection
+  // Cross-tab state sync so opening a notification or second tab stays in sync
   useEffect(() => {
-    const syncActivityOrWake = () => {
+    const sync = createCrossTabSync(() => {
+      suppressBroadcastRef.current = true;
+      const reloaded = loadPersistedStateWithNotifications();
+      setPersisted(reloaded.state);
+      setTodayStr(getLocalDateString());
+    });
+    crossTabSyncRef.current = sync;
+    return () => {
+      sync.close();
+      crossTabSyncRef.current = null;
+    };
+  }, []);
+
+  // Unified Background Engine: alerts, immediate resume catch-up, midnight rollover,
+  // expired app session cleanup, and synchronous pagehide timestamp flush.
+  useEffect(() => {
+    const runBackgroundCheck = () => {
       const now = new Date();
-      const nowMs = now.getTime();
-      const currentDay = getLocalDateString(now);
+      const snapshot = persistedRef.current;
 
+      // 1. Evaluate deduplicated background OS notifications before pruning expired sessions
+      const evaluation = evaluateBackgroundAlerts({
+        state: snapshot,
+        prayerTimes: prayerTimesRef.current,
+        sentAlertKeys: sentAlertKeysRef.current,
+        now,
+      });
+      if (
+        evaluation.nextSentKeys.length !== sentAlertKeysRef.current.length ||
+        evaluation.alertsToSend.length > 0
+      ) {
+        sentAlertKeysRef.current = evaluation.nextSentKeys;
+        saveSentAlertKeys(evaluation.nextSentKeys);
+      }
+      for (const alert of evaluation.alertsToSend) {
+        void dispatchOsNotification(alert);
+      }
+
+      // 2. Reconcile midnight rollover, expired app sessions, and sleep/wake gaps immediately
+      const resumed = reconcileStateOnResume(snapshot, todayStrRef.current, now);
+      if (resumed.todayStr !== todayStrRef.current) {
+        setTodayStr(resumed.todayStr);
+      }
+      if (resumed.startupNotification) {
+        setNotification(resumed.startupNotification);
+      }
+      if (resumed.changed) {
+        setPersisted(resumed.state);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'hidden') {
+        const nowMs = Date.now();
+        flushLastActiveTimestamp(persistedRef.current, nowMs);
         setPersisted((prev) => ({
           ...prev,
           sleepWake: {
@@ -230,68 +296,25 @@ export function App() {
         }));
         return;
       }
-
-      setPersisted((prev) => {
-        const detection = detectAutomaticSleepWake(prev.sleepWake, prev.profile, now);
-        if (!detection.newlyDetectedSession) {
-          // Quietly refresh lastActiveAtMs only if >= 60s elapsed to avoid unnecessary writes
-          if (nowMs - prev.sleepWake.lastActiveAtMs < 60_000) return prev;
-          return {
-            ...prev,
-            sleepWake: {
-              ...prev.sleepWake,
-              lastActiveAtMs: nowMs,
-            },
-          };
-        }
-
-        const s = detection.newlyDetectedSession;
-        const baseRec =
-          prev.dailyCoreByDate[currentDay] ??
-          createDefaultDailyCoreRecord(
-            currentDay,
-            prev.calisthenicsNextDay,
-            prev.stepProgression.currentTargetSteps,
-            nowMs,
-          );
-        const nextCoreRec = {
-          ...baseRec,
-          r2LoggedSleepHours: s.durationHours,
-          r2Completed:
-            baseRec.r2Completed ||
-            (s.curfewHonored && s.durationHours >= Math.max(4, prev.profile.sleepHours - 0.5)),
-        };
-
-        return {
-          ...prev,
-          dailyCoreByDate: {
-            ...prev.dailyCoreByDate,
-            [currentDay]: nextCoreRec,
-          },
-          historyLog: appendHistoryEvent(prev.historyLog, {
-            timestamp: nowMs,
-            date: currentDay,
-            category: 'OS',
-            severity: 'INFO',
-            message: `[SYSTEM AWAKENED: Auto-detected sleep ${formatTime12hFromMs(s.sleptAtMs)} → ${formatTime12hFromMs(s.wokeAtMs)} (${s.durationHours}h · ${s.quality}).]`,
-          }),
-          sleepWake: detection.sleepWake,
-        };
-      });
+      runBackgroundCheck();
     };
 
-    const heartbeatId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        syncActivityOrWake();
-      }
-    }, 60_000);
+    const handlePageHide = () => {
+      flushLastActiveTimestamp(persistedRef.current, Date.now());
+    };
 
-    document.addEventListener('visibilitychange', syncActivityOrWake);
-    window.addEventListener('focus', syncActivityOrWake);
+    const intervalId = window.setInterval(runBackgroundCheck, 15_000);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', runBackgroundCheck);
+    window.addEventListener('pageshow', runBackgroundCheck);
+    window.addEventListener('pagehide', handlePageHide);
+
     return () => {
-      window.clearInterval(heartbeatId);
-      document.removeEventListener('visibilitychange', syncActivityOrWake);
-      window.removeEventListener('focus', syncActivityOrWake);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', runBackgroundCheck);
+      window.removeEventListener('pageshow', runBackgroundCheck);
+      window.removeEventListener('pagehide', handlePageHide);
     };
   }, []);
 
@@ -368,6 +391,28 @@ export function App() {
       ),
     [dailyCoreToday, persisted.profile, persisted.settings.mandatoryCoreIds],
   );
+
+  const coachPlanToday =
+    persisted.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+
+  // Keep installed PWA Home Screen App Badge synced with remaining core + Ibadah debt
+  useEffect(() => {
+    const badgeCount = computeAppBadgeCount(
+      dailyCoreToday,
+      persisted.profile,
+      persisted.settings.mandatoryCoreIds,
+      persisted.stats.ibadahDebt,
+      persisted.settings.ibadahEnabled,
+    );
+    void syncAppBadge(badgeCount, persisted.settings.background.appBadgeEnabled);
+  }, [
+    dailyCoreToday,
+    persisted.profile,
+    persisted.settings.mandatoryCoreIds,
+    persisted.stats.ibadahDebt,
+    persisted.settings.ibadahEnabled,
+    persisted.settings.background.appBadgeEnabled,
+  ]);
   const inGoldDebt = persisted.stats.gold < 0;
   const shadowCloakActive = Boolean(
     persisted.rpgBuffs.shadowCloakUntil && persisted.rpgBuffs.shadowCloakUntil > Date.now(),
@@ -493,6 +538,236 @@ export function App() {
 
   const handleUpdateSettings = (next: UserSettings) => {
     setPersisted((prev) => ({ ...prev, settings: next }));
+  };
+
+  // --- Adaptive Coach Handlers ---
+  const syncCoachStreak = (
+    prev: PersistedSystemState,
+    nextPlan: PersistedSystemState['coach']['dailyPlansByDate'][string],
+    nextCore: PersistedSystemState['dailyCoreByDate'][string],
+  ) => {
+    const evalRes = evaluateCoachPillars(nextPlan, prev.coach.mission, nextCore);
+    if (evalRes.isDayWin) {
+      return updateConsistencyStreak(prev.streak, todayStr, true);
+    }
+    return prev.streak;
+  };
+
+  const handleSetEnergyMode = (mode: EnergyMode) => {
+    emitFeedback('CLICK', 12);
+    setPersisted((prev) => {
+      const currentPlan =
+        prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+      const nextPlan = { ...currentPlan, energyMode: mode };
+      const currentCore = prev.dailyCoreByDate[todayStr] ?? dailyCoreToday;
+      return {
+        ...prev,
+        streak: syncCoachStreak(prev, nextPlan, currentCore),
+        coach: {
+          ...prev.coach,
+          dailyPlansByDate: {
+            ...prev.coach.dailyPlansByDate,
+            [todayStr]: nextPlan,
+          },
+        },
+      };
+    });
+  };
+
+  const handleIncrementOutreach = (delta: number) => {
+    emitFeedback(delta > 0 ? 'QUEST' : 'CLICK', 14);
+    setPersisted((prev) => {
+      const currentPlan =
+        prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+      const nextCount = Math.max(0, currentPlan.outreachDone + delta);
+      const nextPlan = { ...currentPlan, outreachDone: nextCount };
+      const currentCore = prev.dailyCoreByDate[todayStr] ?? dailyCoreToday;
+      return {
+        ...prev,
+        streak: syncCoachStreak(prev, nextPlan, currentCore),
+        coach: {
+          ...prev.coach,
+          dailyPlansByDate: {
+            ...prev.coach.dailyPlansByDate,
+            [todayStr]: nextPlan,
+          },
+        },
+      };
+    });
+  };
+
+  const handleUpdateMorningStep = (step: string) => {
+    emitFeedback('CLICK', 10);
+    setPersisted((prev) => {
+      const currentPlan =
+        prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+      return {
+        ...prev,
+        coach: {
+          ...prev.coach,
+          dailyPlansByDate: {
+            ...prev.coach.dailyPlansByDate,
+            [todayStr]: { ...currentPlan, morningStep: step },
+          },
+        },
+      };
+    });
+  };
+
+  const handleLockNightMission = (tomorrowStep: string) => {
+    emitFeedback('QUEST', 18);
+    const nowMs = Date.now();
+    setPersisted((prev) => {
+      const currentPlan =
+        prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+      const nextPlan = {
+        ...currentPlan,
+        tomorrowStep,
+        nightLockCompleted: true,
+      };
+      const currentCore = prev.dailyCoreByDate[todayStr] ?? dailyCoreToday;
+      return {
+        ...prev,
+        streak: syncCoachStreak(prev, nextPlan, currentCore),
+        historyLog: appendHistoryEvent(prev.historyLog, {
+          timestamp: nowMs,
+          date: todayStr,
+          category: 'OS',
+          severity: 'SUCCESS',
+          message: `[NIGHT MISSION LOCKED: Tomorrow's 6 AM step set to "${tomorrowStep}".]`,
+        }),
+        coach: {
+          ...prev.coach,
+          dailyPlansByDate: {
+            ...prev.coach.dailyPlansByDate,
+            [todayStr]: nextPlan,
+          },
+        },
+      };
+    });
+  };
+
+  const handleHonorSleepCutoff = () => {
+    emitFeedback('QUEST', 18);
+    setPersisted((prev) => {
+      const currentPlan =
+        prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+      const nextPlan = { ...currentPlan, cutoffHonored: true };
+      const currentCore = prev.dailyCoreByDate[todayStr] ?? dailyCoreToday;
+      const nextCore = currentCore.r3Completed
+        ? currentCore
+        : { ...currentCore, r3Completed: true, r3PcShutdownVerified: true };
+      return {
+        ...prev,
+        streak: syncCoachStreak(prev, nextPlan, nextCore),
+        dailyCoreByDate: {
+          ...prev.dailyCoreByDate,
+          [todayStr]: nextCore,
+        },
+        coach: {
+          ...prev.coach,
+          dailyPlansByDate: {
+            ...prev.coach.dailyPlansByDate,
+            [todayStr]: nextPlan,
+          },
+        },
+      };
+    });
+  };
+
+  const handleStartPlannedLeisure = (minutes: number, label: string = 'Planned Guilt-Free Leisure') => {
+    const nowMs = Date.now();
+    emitFeedback('GOLD', 16);
+    const session: ActiveAppSession = {
+      id: `leisure-${nowMs}`,
+      appId: 'ALL_VAULT',
+      appName: 'Planned Rest',
+      kind: 'FREE_LEISURE',
+      purpose: `${label} (${minutes}m)`,
+      startedAt: nowMs,
+      expiresAt: nowMs + minutes * 60 * 1000,
+    };
+    setPersisted((prev) => {
+      const currentPlan =
+        prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+      return {
+        ...prev,
+        activeAppSessions: [
+          ...prev.activeAppSessions.filter((s) => s.kind !== 'FREE_LEISURE'),
+          session,
+        ],
+        coach: {
+          ...prev.coach,
+          dailyPlansByDate: {
+            ...prev.coach.dailyPlansByDate,
+            [todayStr]: {
+              ...currentPlan,
+              plannedLeisureMinutes: minutes,
+              plannedLeisureUsed: true,
+            },
+          },
+        },
+      };
+    });
+  };
+
+  const handlePauseSpiralExit = (trigger: SpiralTrigger, action: SpiralActionTaken) => {
+    const nowMs = Date.now();
+    setShowPauseSpiral(false);
+    setPersisted((prev) => ({
+      ...prev,
+      coach: logSpiralIntervention(prev.coach, trigger, action, todayStr, nowMs),
+      historyLog: appendHistoryEvent(prev.historyLog, {
+        timestamp: nowMs,
+        date: todayStr,
+        category: 'OS',
+        severity: 'INFO',
+        message: `[SPIRAL PAUSED: Caught "${trigger}" and chose ${action === 'MICRO_WIN_5M' ? '5m Micro-Win' : action === 'COOLDOWN_15M' ? '15m Guilt-Free Cool-Down' : 'Step Away Reset'}.]`,
+      }),
+    }));
+    if (action === 'MICRO_WIN_5M') {
+      const activeDungeons = persisted.dungeons.filter((d) => !d.isCleared);
+      const pinnedGate = activeDungeons.find((d) => d.isPinned) ?? activeDungeons[0] ?? null;
+      handleStartDeepRaid(5, pinnedGate);
+    } else if (action === 'COOLDOWN_15M') {
+      handleStartPlannedLeisure(15, 'Cool-Down Break');
+    } else {
+      emitFeedback('QUEST', 16);
+    }
+  };
+
+  const handleDismissWelcomeBack = (reason: SpiralTrigger | null, startTenMinRestart?: boolean) => {
+    const nowMs = Date.now();
+    emitFeedback('QUEST', 16);
+    setPersisted((prev) => ({
+      ...prev,
+      coach: dismissWelcomeBackWithReason(prev.coach, reason, todayStr, nowMs),
+    }));
+    if (startTenMinRestart) {
+      const activeDungeons = persisted.dungeons.filter((d) => !d.isCleared);
+      const pinnedGate = activeDungeons.find((d) => d.isPinned) ?? activeDungeons[0] ?? null;
+      handleStartDeepRaid(10, pinnedGate);
+    }
+  };
+
+  const handleUpdateMission = (nextMission: PrimaryMissionConfig) => {
+    emitFeedback('QUEST', 14);
+    const derivedSleep = Math.max(
+      3,
+      Math.min(12, computeSleepWindowHours(nextMission.bedCutoff24, nextMission.wakeTarget24)),
+    );
+    setPersisted((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        bedtime: nextMission.bedCutoff24,
+        sleepHours: derivedSleep,
+      },
+      coach: {
+        ...prev.coach,
+        mission: nextMission,
+      },
+    }));
   };
 
   const handleUpdateAppTier = (appId: string, nextTier: AppTier) => {
@@ -683,13 +958,23 @@ export function App() {
           message: `[DEEP RAID CLEARED: ${Math.round(focusedMinutes)}m focused${activeRaid?.dungeonTitle ? ` on "${activeRaid.dungeonTitle}"` : ''}.]`,
         });
 
+        const nextDailyCoreByDate = {
+          ...prev.dailyCoreByDate,
+          [todayStr]: result.record,
+        };
+        const currentPlan =
+          prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+        const coachEval = evaluateCoachPillars(currentPlan, prev.coach.mission, result.record);
+        const nextStreak =
+          prev.settings.coachingMode === 'ADAPTIVE_COACH' && coachEval.isDayWin
+            ? updateConsistencyStreak(prev.streak, todayStr, true)
+            : prev.streak;
+
         return {
           ...prev,
           stats: result.stats,
-          dailyCoreByDate: {
-            ...prev.dailyCoreByDate,
-            [todayStr]: result.record,
-          },
+          streak: nextStreak,
+          dailyCoreByDate: nextDailyCoreByDate,
           dungeons: nextDungeons,
           rpgBuffs: prev.rpgBuffs.goldRushActive
             ? { ...prev.rpgBuffs, goldRushActive: false }
@@ -967,6 +1252,7 @@ export function App() {
       mandatoryIds: persisted.settings.mandatoryCoreIds,
       todayDateStr: todayStr,
       nowMs: Date.now(),
+      coachingMode: persisted.settings.coachingMode,
     });
     setPersisted((prev) => ({
       ...prev,
@@ -1486,7 +1772,9 @@ export function App() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold">{label}</span>
-                    {tab === ActiveTab.QUESTS && persisted.penaltyZone.isActive && (
+                    {tab === ActiveTab.QUESTS &&
+                      persisted.settings.coachingMode === 'STRICT_SYSTEM' &&
+                      persisted.penaltyZone.isActive && (
                       <AlertTriangle
                         className="h-3.5 w-3.5 text-[#EF4444]"
                         aria-label="Penalty Zone Active"
@@ -1619,6 +1907,18 @@ export function App() {
               onNavigateTab={setActiveTab}
               onOpenSettings={openSettingsAt}
               onOpenMorningBriefing={() => setManualBriefingOpen(true)}
+              coach={persisted.coach}
+              planToday={coachPlanToday}
+              dailyCoreByDate={persisted.dailyCoreByDate}
+              todayStr={todayStr}
+              onSetEnergyMode={handleSetEnergyMode}
+              onIncrementOutreach={handleIncrementOutreach}
+              onUpdateMorningStep={handleUpdateMorningStep}
+              onLockNightMission={handleLockNightMission}
+              onHonorSleepCutoff={handleHonorSleepCutoff}
+              onStartPlannedLeisure={(mins) => handleStartPlannedLeisure(mins)}
+              onOpenPauseSpiral={() => setShowPauseSpiral(true)}
+              onDismissWelcomeBack={handleDismissWelcomeBack}
             />
           )}
 
@@ -1658,6 +1958,9 @@ export function App() {
               rpgBuffs={persisted.rpgBuffs}
               mandatoryCoreIds={persisted.settings.mandatoryCoreIds}
               activeTimers={persisted.activeTimers}
+              coachingMode={persisted.settings.coachingMode}
+              ibadahEnabled={persisted.settings.ibadahEnabled}
+              onOpenSettings={() => openSettingsAt('GENERAL')}
               onTogglePrayer={handleTogglePrayer}
               onFinalizeIbadahDay={handleFinalizeIbadahDay}
               onUpdatePrayerSettings={handleUpdatePrayerSettings}
@@ -1777,6 +2080,7 @@ export function App() {
               activeFloorTitle={nextFloor ? nextFloor.title : null}
               intFocusMultiplier={perks.intFocusMultiplier}
               goldRushActive={persisted.rpgBuffs.goldRushActive}
+              wakeLockEnabled={persisted.settings.background.wakeLockDuringRaid}
               onCompleteRaid={handleCompleteGlobalDeepRaid}
               onConfirmBailout={handleBailoutGlobalDeepRaid}
             />
@@ -1788,14 +2092,24 @@ export function App() {
           onDismiss={() => setNotification(null)}
         />
 
+        {showPauseSpiral && (
+          <PauseSpiralModal
+            missionTitle={persisted.coach.mission.title}
+            onSelectExit={handlePauseSpiralExit}
+            onDismiss={() => setShowPauseSpiral(false)}
+          />
+        )}
+
         {showSettingsModal && (
           <SettingsModal
             hunterName={persisted.profile.hunterName}
             settings={persisted.settings}
             managedApps={persisted.managedApps}
             autoDetectSleepEnabled={persisted.sleepWake.autoDetectEnabled}
+            mission={persisted.coach.mission}
             initialSection={settingsInitialTab}
             onUpdateSettings={handleUpdateSettings}
+            onUpdateMission={handleUpdateMission}
             onToggleAutoDetectSleep={(enabled) =>
               setPersisted((prev) => ({
                 ...prev,
@@ -1867,6 +2181,7 @@ export function App() {
                 dailyCoreToday={dailyCoreToday}
                 pinnedDungeon={pinnedGate}
                 morningBootHours={bioSchedule.morningBootHours}
+                ibadahEnabled={persisted.settings.ibadahEnabled}
                 onAcknowledge={acknowledgeBriefing}
                 onAdjustTimes={(sleptTime24, wokeTime24) => {
                   setPersisted((prev) => {

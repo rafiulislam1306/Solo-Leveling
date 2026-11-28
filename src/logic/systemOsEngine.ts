@@ -3,6 +3,7 @@ import {
   ActiveBuffsInventory,
   ActiveTimersState,
   CharacterStats,
+  CoachingMode,
   CorePillarId,
   DailyCoreRecord,
   DungeonProject,
@@ -113,6 +114,17 @@ export function createDefaultUserSettings(): UserSettings {
     audioEnabled: true,
     hapticsEnabled: true,
     mandatoryCoreIds: [...DEFAULT_MANDATORY_CORE_IDS],
+    background: {
+      notificationsEnabled: false,
+      prayerAlertsEnabled: true,
+      timerAlertsEnabled: true,
+      sessionExpiryAlertsEnabled: true,
+      curfewAlertsEnabled: true,
+      wakeLockDuringRaid: true,
+      appBadgeEnabled: true,
+    },
+    coachingMode: 'ADAPTIVE_COACH',
+    ibadahEnabled: false,
   };
 }
 
@@ -205,15 +217,16 @@ export function createDefaultDungeons(nowMs: number = Date.now()): DungeonProjec
   return [
     {
       id: 'gate-starter-1',
-      title: 'Forge Personal Portfolio & System Launch',
+      title: 'Reddit Posting Service — First Clients',
       description:
-        'A starter multi-step Dungeon Gate. Add floors for your real-life projects and launch Deep Raids directly against them.',
+        'Your 30-day focused freelance mission: find prospects, pitch your Reddit posting service in your 6–9 AM window, and close paying clients.',
       rank: 'C-Rank',
       associatedStat: StatType.INT,
       floors: [
-        { id: 'fl-1', title: 'Define project scope & core deliverables', completed: false },
-        { id: 'fl-2', title: 'Complete 2 distraction-free Deep Raid blocks', completed: false },
-        { id: 'fl-3', title: 'Review, ship, and publish final milestone', completed: false },
+        { id: 'fl-1', title: 'Write 1 clear Reddit posting offer & pricing message', completed: false },
+        { id: 'fl-2', title: 'Build a list of 20 SaaS / agency prospects to contact', completed: false },
+        { id: 'fl-3', title: 'Send 5 personalized outreach messages before 9 AM', completed: false },
+        { id: 'fl-4', title: 'Follow up with replies & close first paid order', completed: false },
       ],
       deadlineDate: null,
       focusedMinutesTotal: 0,
@@ -767,6 +780,7 @@ export function finalizeDailyCoreWithPolicy(params: {
   mandatoryIds: CorePillarId[];
   todayDateStr: string;
   nowMs?: number;
+  coachingMode?: CoachingMode;
 }): {
   stats: CharacterStats;
   dailyCoreByDate: Record<string, DailyCoreRecord>;
@@ -822,6 +836,24 @@ export function finalizeDailyCoreWithPolicy(params: {
     };
   }
 
+  if (params.coachingMode === 'ADAPTIVE_COACH') {
+    const nextHistory = appendHistoryEvent(params.historyLog, {
+      timestamp: nowMs,
+      date: params.todayDateStr,
+      category: 'OS',
+      severity: 'INFO',
+      message: `[ADAPTIVE COACH: ${progress.done}/${progress.total} core items logged on ${params.todayDateStr}. Fresh slate tomorrow — zero debt.]`,
+    });
+    return {
+      stats: params.stats,
+      dailyCoreByDate: nextByDate,
+      penaltyZone: params.penaltyZone,
+      historyLog: nextHistory,
+      streak: params.streak,
+      notification: null,
+    };
+  }
+
   const activated = activatePenaltyZone(params.stats, params.historyLog, {
     sourceDate: params.todayDateStr,
     activeDate: params.todayDateStr,
@@ -849,6 +881,7 @@ export function evaluatePastDailyCoreDaysWithPolicy(params: {
   mandatoryIds: CorePillarId[];
   todayDateStr: string;
   nowMs?: number;
+  coachingMode?: CoachingMode;
 }): {
   stats: CharacterStats;
   dailyCoreByDate: Record<string, DailyCoreRecord>;
@@ -884,6 +917,14 @@ export function evaluatePastDailyCoreDaysWithPolicy(params: {
         category: 'QUEST',
         severity: 'SUCCESS',
         message: `[MIDNIGHT ROLLOVER CLEARED: ${progress.done}/${progress.total} Mandatory Core secured on ${dateStr}. Streak: Day ${nextStreak.currentStreak}.]`,
+      });
+    } else if (params.coachingMode === 'ADAPTIVE_COACH') {
+      nextHistory = appendHistoryEvent(nextHistory, {
+        timestamp: nowMs,
+        date: dateStr,
+        category: 'OS',
+        severity: 'INFO',
+        message: `[ADAPTIVE COACH ROLLOVER: ${dateStr} closed calmly without Penalty Zone debt. Ready for a fresh start today.]`,
       });
     } else {
       const activated = activatePenaltyZone(nextStats, nextHistory, {

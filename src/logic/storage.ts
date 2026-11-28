@@ -35,6 +35,10 @@ import {
   detectAutomaticSleepWake,
   formatTime12hFromMs,
 } from './sleepWakeEngine';
+import {
+  createDefaultAdaptiveCoachState,
+  rolloverAdaptiveCoachState,
+} from './adaptiveCoachEngine';
 
 const STORAGE_KEY = 'solo_leveling_productivity_state_v1';
 
@@ -105,6 +109,7 @@ export function createInitialPersistedState(now: Date = new Date()): PersistedSy
     streak,
     activeTimers: createDefaultActiveTimers(),
     sleepWake: createDefaultSleepWakeState(now.getTime()),
+    coach: createDefaultAdaptiveCoachState(todayStr),
   };
 }
 
@@ -127,8 +132,38 @@ export function hydrateAndRolloverState(
       ? { ...parsed.ibadahByDate }
       : {};
 
-  // 1. Evaluate un-evaluated past Ibadah days -> Ibadah Debt & Gold Freeze
-  const ibadahRollover = evaluatePastIbadahDays(baseStats, rawIbadahByDate, todayStr);
+  const defaultUserSettings = createDefaultUserSettings();
+  const settings = parsed.settings
+    ? {
+        ...defaultUserSettings,
+        ...parsed.settings,
+        coachingMode:
+          parsed.settings.coachingMode === 'STRICT_SYSTEM' ? 'STRICT_SYSTEM' as const : 'ADAPTIVE_COACH' as const,
+        ibadahEnabled:
+          typeof parsed.settings.ibadahEnabled === 'boolean'
+            ? parsed.settings.ibadahEnabled
+            : defaultUserSettings.ibadahEnabled,
+        mandatoryCoreIds:
+          Array.isArray(parsed.settings.mandatoryCoreIds) &&
+          parsed.settings.mandatoryCoreIds.length > 0
+            ? parsed.settings.mandatoryCoreIds
+            : defaultUserSettings.mandatoryCoreIds,
+        background: {
+          ...defaultUserSettings.background,
+          ...(parsed.settings.background ?? {}),
+        },
+      }
+    : defaultUserSettings;
+
+  // 1. Evaluate un-evaluated past Ibadah days ONLY when Layer 0 Ibadah is active
+  const ibadahRollover = settings.ibadahEnabled
+    ? evaluatePastIbadahDays(baseStats, rawIbadahByDate, todayStr)
+    : {
+        stats: baseStats,
+        ibadahByDate: rawIbadahByDate,
+        newlyMissedTotal: 0,
+        evaluatedDates: [] as string[],
+      };
   if (!ibadahRollover.ibadahByDate[todayStr]) {
     ibadahRollover.ibadahByDate[todayStr] = createDefaultIbadah(todayStr);
   }
@@ -177,18 +212,6 @@ export function hydrateAndRolloverState(
     ? { ...createDefaultPenaltyZone(), ...parsed.penaltyZone }
     : createDefaultPenaltyZone();
 
-  const settings = parsed.settings
-    ? {
-        ...createDefaultUserSettings(),
-        ...parsed.settings,
-        mandatoryCoreIds:
-          Array.isArray(parsed.settings.mandatoryCoreIds) &&
-          parsed.settings.mandatoryCoreIds.length > 0
-            ? parsed.settings.mandatoryCoreIds
-            : createDefaultUserSettings().mandatoryCoreIds,
-      }
-    : createDefaultUserSettings();
-
   const initialStreak = parsed.streak
     ? {
         ...createDefaultStreakState(),
@@ -199,7 +222,7 @@ export function hydrateAndRolloverState(
       }
     : createDefaultStreakState();
 
-  // 2. Evaluate un-evaluated past Layer 1 days against user's Mandatory Core policy + update Consistency Streak
+  // 2. Evaluate un-evaluated past Layer 1 days against user's Mandatory Core policy + Coaching Mode
   const penaltyRollover = evaluatePastDailyCoreDaysWithPolicy({
     stats: ibadahRollover.stats,
     dailyCoreByDate: rawDailyCoreByDate,
@@ -210,6 +233,7 @@ export function hydrateAndRolloverState(
     mandatoryIds: settings.mandatoryCoreIds,
     todayDateStr: todayStr,
     nowMs,
+    coachingMode: settings.coachingMode,
   });
 
   const streak = penaltyRollover.streak;
@@ -320,6 +344,8 @@ export function hydrateAndRolloverState(
     });
   }
 
+  const coach = rolloverAdaptiveCoachState(parsed.coach, dailyCoreByDate, todayStr);
+
   return {
     state: {
       stats: penaltyRollover.stats,
@@ -347,6 +373,7 @@ export function hydrateAndRolloverState(
       streak,
       activeTimers,
       sleepWake: sleepDetection.sleepWake,
+      coach,
     },
     startupNotification,
   };

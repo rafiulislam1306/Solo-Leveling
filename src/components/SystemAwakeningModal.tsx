@@ -35,6 +35,7 @@ interface SystemAwakeningModalProps {
   dailyCoreToday: DailyCoreRecord;
   pinnedDungeon: DungeonProject | null;
   morningBootHours: number;
+  ibadahEnabled?: boolean;
   onAcknowledge: (startRecommendedRaid?: number) => void;
   onAdjustTimes: (sleptTime24: string, wokeTime24: string) => void;
   onQuickHydrate: (deltaMl: number) => void;
@@ -49,6 +50,7 @@ export function SystemAwakeningModal({
   dailyCoreToday,
   pinnedDungeon,
   morningBootHours,
+  ibadahEnabled = true,
   onAcknowledge,
   onAdjustTimes,
   onQuickHydrate,
@@ -301,18 +303,20 @@ export function SystemAwakeningModal({
               )}
             </li>
 
-            <li className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#0A111A] px-3.5 py-2.5">
-              <div className="min-w-0">
-                <p className="font-semibold text-white">2. Layer 0 Spiritual Anchor</p>
-                <p className="text-[11px] text-[#9FB0C2]">Next Prayer: {briefing.nextPrayerLabel}</p>
-              </div>
-              <Moon className="h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
-            </li>
+            {ibadahEnabled && (
+              <li className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#0A111A] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="font-semibold text-white">2. Layer 0 Spiritual Anchor</p>
+                  <p className="text-[11px] text-[#9FB0C2]">Next Prayer: {briefing.nextPrayerLabel}</p>
+                </div>
+                <Moon className="h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
+              </li>
+            )}
 
             <li className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#0A111A] px-3.5 py-2.5">
               <div className="min-w-0">
                 <p className="font-semibold text-white">
-                  3. Opening Strike ({briefing.recommendedRaidMinutes}m Deep Raid)
+                  {ibadahEnabled ? '3.' : '2.'} Opening Strike ({briefing.recommendedRaidMinutes}m Deep Raid)
                 </p>
                 <p className="truncate text-[11px] text-[#9FB0C2]">
                   {briefing.primaryFloorTitle
