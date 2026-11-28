@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/logic/systemEngine.test.ts src/logic/profileEngine.test.ts src/logic/dailyCoreEngine.test.ts src/logic/penaltyEngine.test.ts src/logic/rankAndPerksEngine.test.ts src/logic/systemOsEngine.test.ts"
+    "test": "tsx --test src/logic/basePath.test.ts src/logic/systemEngine.test.ts src/logic/profileEngine.test.ts src/logic/dailyCoreEngine.test.ts src/logic/penaltyEngine.test.ts src/logic/rankAndPerksEngine.test.ts src/logic/systemOsEngine.test.ts"
   },
   "dependencies": {
     "adhan": "^4.4.3",
