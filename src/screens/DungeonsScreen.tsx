@@ -37,6 +37,7 @@ interface DungeonsScreenProps {
     deadlineDate: string | null;
   }) => void;
   onToggleFloor: (dungeonId: string, floorId: string) => void;
+  onAddFloor: (dungeonId: string, floorTitle: string) => void;
   onTogglePin: (dungeonId: string) => void;
   onDeleteDungeon: (dungeonId: string) => void;
   onStartDungeonRaid: (durationMinutes: number, dungeon: DungeonProject) => void;
@@ -50,12 +51,14 @@ export function DungeonsScreen({
   huntersFocusActive,
   onCreateDungeon,
   onToggleFloor,
+  onAddFloor,
   onTogglePin,
   onDeleteDungeon,
   onStartDungeonRaid,
 }: DungeonsScreenProps) {
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [selectedDurationByGate, setSelectedDurationByGate] = useState<Record<string, number>>({});
+  const [newFloorByGate, setNewFloorByGate] = useState<Record<string, string>>({});
 
   // Create Gate form state
   const [title, setTitle] = useState('');
@@ -291,6 +294,38 @@ export function DungeonsScreen({
                       </li>
                     ))}
                   </ul>
+
+                  {/* Inline Add Milestone Floor */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const draft = (newFloorByGate[gate.id] ?? '').trim();
+                      if (!draft) return;
+                      onAddFloor(gate.id, draft);
+                      setNewFloorByGate((prev) => ({ ...prev, [gate.id]: '' }));
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      aria-label={`Add new floor to ${gate.title}`}
+                      placeholder="Add new floor milestone..."
+                      value={newFloorByGate[gate.id] ?? ''}
+                      onChange={(e) =>
+                        setNewFloorByGate((prev) => ({ ...prev, [gate.id]: e.target.value }))
+                      }
+                      className="flex-1 rounded-lg border border-white/[0.08] bg-[#070C13] px-3 py-1.5 text-xs text-white placeholder:text-[#677B8E] focus:border-[#22D3EE] focus:outline-none"
+                    />
+                    <SystemButton
+                      type="submit"
+                      glowTone="gray"
+                      disabled={!(newFloorByGate[gate.id] ?? '').trim()}
+                      className="min-h-[34px] px-3 py-1"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Floor</span>
+                    </SystemButton>
+                  </form>
                 </div>
 
                 {/* Linked Deep Raid Launcher */}

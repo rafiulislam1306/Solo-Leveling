@@ -8,7 +8,6 @@ import {
 import {
   appendHistoryEvent,
   createDefaultPenaltyZone,
-  evaluatePastDailyCoreDays,
 } from './penaltyEngine';
 import {
   createDefaultBiomarkers,
@@ -29,7 +28,13 @@ import {
   createDefaultStreakState,
   createDefaultUserSettings,
   computeUnlockedTitles,
+  evaluatePastDailyCoreDaysWithPolicy,
 } from './systemOsEngine';
+import {
+  createDefaultSleepWakeState,
+  detectAutomaticSleepWake,
+  formatTime12hFromMs,
+} from './sleepWakeEngine';
 
 const STORAGE_KEY = 'solo_leveling_productivity_state_v1';
 
@@ -99,6 +104,7 @@ export function createInitialPersistedState(now: Date = new Date()): PersistedSy
     settings: createDefaultUserSettings(),
     streak,
     activeTimers: createDefaultActiveTimers(),
+    sleepWake: createDefaultSleepWakeState(now.getTime()),
   };
 }
 
@@ -171,15 +177,42 @@ export function hydrateAndRolloverState(
     ? { ...createDefaultPenaltyZone(), ...parsed.penaltyZone }
     : createDefaultPenaltyZone();
 
-  // 2. Evaluate un-evaluated past Layer 1 days -> Penalty Zone sanctions
-  const penaltyRollover = evaluatePastDailyCoreDays(
-    ibadahRollover.stats,
-    rawDailyCoreByDate,
-    existingPenaltyZone,
+  const settings = parsed.settings
+    ? {
+        ...createDefaultUserSettings(),
+        ...parsed.settings,
+        mandatoryCoreIds:
+          Array.isArray(parsed.settings.mandatoryCoreIds) &&
+          parsed.settings.mandatoryCoreIds.length > 0
+            ? parsed.settings.mandatoryCoreIds
+            : createDefaultUserSettings().mandatoryCoreIds,
+      }
+    : createDefaultUserSettings();
+
+  const initialStreak = parsed.streak
+    ? {
+        ...createDefaultStreakState(),
+        ...parsed.streak,
+        clearedDates: Array.isArray(parsed.streak.clearedDates)
+          ? parsed.streak.clearedDates
+          : [],
+      }
+    : createDefaultStreakState();
+
+  // 2. Evaluate un-evaluated past Layer 1 days against user's Mandatory Core policy + update Consistency Streak
+  const penaltyRollover = evaluatePastDailyCoreDaysWithPolicy({
+    stats: ibadahRollover.stats,
+    dailyCoreByDate: rawDailyCoreByDate,
+    penaltyZone: existingPenaltyZone,
     historyLog,
-    todayStr,
+    streak: initialStreak,
+    profile,
+    mandatoryIds: settings.mandatoryCoreIds,
+    todayDateStr: todayStr,
     nowMs,
-  );
+  });
+
+  const streak = penaltyRollover.streak;
 
   const dailyCoreByDate = { ...penaltyRollover.dailyCoreByDate };
   if (!dailyCoreByDate[todayStr]) {
@@ -227,28 +260,6 @@ export function hydrateAndRolloverState(
     ? { ...createDefaultActiveBuffs(), ...parsed.rpgBuffs }
     : createDefaultActiveBuffs();
 
-  const settings = parsed.settings
-    ? {
-        ...createDefaultUserSettings(),
-        ...parsed.settings,
-        mandatoryCoreIds:
-          Array.isArray(parsed.settings.mandatoryCoreIds) &&
-          parsed.settings.mandatoryCoreIds.length > 0
-            ? parsed.settings.mandatoryCoreIds
-            : createDefaultUserSettings().mandatoryCoreIds,
-      }
-    : createDefaultUserSettings();
-
-  const streak = parsed.streak
-    ? {
-        ...createDefaultStreakState(),
-        ...parsed.streak,
-        clearedDates: Array.isArray(parsed.streak.clearedDates)
-          ? parsed.streak.clearedDates
-          : [],
-      }
-    : createDefaultStreakState();
-
   const activeTimers = parsed.activeTimers
     ? { ...createDefaultActiveTimers(), ...parsed.activeTimers }
     : createDefaultActiveTimers();
@@ -279,6 +290,36 @@ export function hydrateAndRolloverState(
         }
       : penaltyRollover.notification;
 
+  const rawSleepWake = parsed.sleepWake
+    ? {
+        ...createDefaultSleepWakeState(nowMs),
+        ...parsed.sleepWake,
+        recentSessions: Array.isArray(parsed.sleepWake.recentSessions)
+          ? parsed.sleepWake.recentSessions
+          : [],
+      }
+    : createDefaultSleepWakeState(nowMs);
+
+  const sleepDetection = detectAutomaticSleepWake(rawSleepWake, profile, now);
+  let finalHistoryLog = penaltyRollover.historyLog;
+  if (sleepDetection.newlyDetectedSession) {
+    const s = sleepDetection.newlyDetectedSession;
+    dailyCoreByDate[todayStr] = {
+      ...dailyCoreByDate[todayStr],
+      r2LoggedSleepHours: s.durationHours,
+      r2Completed:
+        dailyCoreByDate[todayStr].r2Completed ||
+        (s.curfewHonored && s.durationHours >= Math.max(4, profile.sleepHours - 0.5)),
+    };
+    finalHistoryLog = appendHistoryEvent(finalHistoryLog, {
+      timestamp: nowMs,
+      date: todayStr,
+      category: 'OS',
+      severity: 'INFO',
+      message: `[SYSTEM AWAKENED: Auto-detected sleep ${formatTime12hFromMs(s.sleptAtMs)} → ${formatTime12hFromMs(s.wokeAtMs)} (${s.durationHours}h · ${s.quality}).]`,
+    });
+  }
+
   return {
     state: {
       stats: penaltyRollover.stats,
@@ -290,7 +331,7 @@ export function hydrateAndRolloverState(
       calisthenicsNextDay,
       raidBailouts,
       penaltyZone: penaltyRollover.penaltyZone,
-      historyLog: penaltyRollover.historyLog,
+      historyLog: finalHistoryLog,
       biomarkers,
       vitShieldsUsed,
       prayerSettings,
@@ -305,6 +346,7 @@ export function hydrateAndRolloverState(
       settings,
       streak,
       activeTimers,
+      sleepWake: sleepDetection.sleepWake,
     },
     startupNotification,
   };

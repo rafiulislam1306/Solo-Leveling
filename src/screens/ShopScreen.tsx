@@ -5,8 +5,12 @@ import {
   Check,
   Clock,
   Coins,
+  Flame,
   Lock,
+  Moon,
   Plus,
+  ScrollText,
+  Shield,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -31,7 +35,35 @@ import {
   SystemDialog,
   SystemProgressBar,
 } from '../components/SystemComponents';
-import rpgEmblemImg from '../assets/images/rpg_quest_emblem_1795812024945.jpg';
+
+function RpgItemMedallion({ itemId }: { itemId: RpgShopItemId }) {
+  if (itemId === 'iron_will') {
+    return (
+      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[#22D3EE]/50 bg-gradient-to-b from-[#173042] to-[#0B1722] text-[#67E8F9] shadow-[inset_0_1px_0_rgba(165,243,252,0.22),0_6px_16px_rgba(0,0,0,0.5)]">
+        <Shield className="h-7 w-7" aria-hidden="true" />
+      </div>
+    );
+  }
+  if (itemId === 'gold_rush') {
+    return (
+      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[#EAB308]/55 bg-gradient-to-b from-[#33270D] to-[#171106] text-[#FDE047] shadow-[inset_0_1px_0_rgba(254,240,138,0.25),0_6px_16px_rgba(0,0,0,0.5)]">
+        <Flame className="h-7 w-7" aria-hidden="true" />
+      </div>
+    );
+  }
+  if (itemId === 'hunters_focus') {
+    return (
+      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[#38BDF8]/55 bg-gradient-to-b from-[#162C42] to-[#0B1522] text-[#7DD3FC] shadow-[inset_0_1px_0_rgba(186,230,253,0.22),0_6px_16px_rgba(0,0,0,0.5)]">
+        <ScrollText className="h-7 w-7" aria-hidden="true" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[#94A3B8]/45 bg-gradient-to-b from-[#1E2536] to-[#0D111B] text-[#CBD5E1] shadow-[inset_0_1px_0_rgba(226,232,240,0.18),0_6px_16px_rgba(0,0,0,0.5)]">
+      <Moon className="h-7 w-7" aria-hidden="true" />
+    </div>
+  );
+}
 
 interface ShopScreenProps {
   rewards: Reward[];
@@ -397,14 +429,7 @@ export function ShopScreen({
                 }`}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-4">
-                  <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#5C7A97]/45 bg-[#0C1622]">
-                    <img
-                      src={rpgEmblemImg}
-                      alt={item.name}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
+                  <RpgItemMedallion itemId={item.id} />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="font-display text-base font-bold text-white">{item.name}</h3>

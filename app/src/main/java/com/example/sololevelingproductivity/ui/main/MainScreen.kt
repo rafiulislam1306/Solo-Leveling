@@ -24,10 +24,12 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -43,6 +46,9 @@ import androidx.navigation3.runtime.NavKey
 import com.example.sololevelingproductivity.data.AppDatabase
 import com.example.sololevelingproductivity.data.HunterProfileEntity
 import com.example.sololevelingproductivity.data.RoomSystemRepository
+import com.example.sololevelingproductivity.launcher.InstalledAppsHelper
+import com.example.sololevelingproductivity.launcher.SleepWakeEngine
+import com.example.sololevelingproductivity.launcher.SystemOsMonitorService
 import com.example.sololevelingproductivity.logic.ActivityLevel
 import com.example.sololevelingproductivity.logic.SurvivalOption
 import com.example.sololevelingproductivity.theme.BorderGray
@@ -53,12 +59,17 @@ import com.example.sololevelingproductivity.theme.SystemGreen
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
+import com.example.sololevelingproductivity.ui.components.SystemAwakeningDialog
 import com.example.sololevelingproductivity.ui.components.SystemButton
 import com.example.sololevelingproductivity.ui.components.SystemDialog
 import com.example.sololevelingproductivity.ui.components.SystemDivider
+import com.example.sololevelingproductivity.ui.screens.OsLauncherScreen
 import com.example.sololevelingproductivity.ui.screens.QuestScreen
 import com.example.sololevelingproductivity.ui.screens.ShopScreen
 import com.example.sololevelingproductivity.ui.screens.StatusScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MainScreen(
@@ -69,9 +80,37 @@ fun MainScreen(
     val db = remember { AppDatabase.getDatabase(context) }
     val repository = remember { RoomSystemRepository(db) }
     val viewModel: MainScreenViewModel = viewModel { MainScreenViewModel(repository) }
+    val coroutineScope = rememberCoroutineScope()
 
     val state by viewModel.uiState.collectAsState()
     var showCalibrationDialog by remember { mutableStateOf(false) }
+    var showManualBriefing by remember { mutableStateOf(false) }
+
+    val rescanInstalledApps: () -> Unit = {
+        coroutineScope.launch {
+            val scanned = withContext(Dispatchers.IO) {
+                val existing = repository.getAllManagedAppsDirect().associateBy { it.packageName }
+                InstalledAppsHelper.scanInstalledApps(context, existing)
+            }
+            viewModel.syncInstalledApps(scanned)
+        }
+    }
+
+    // Scan real installed Android apps once on startup
+    LaunchedEffect(Unit) {
+        rescanInstalledApps()
+    }
+
+    // Keep the Phase 2 System OS Monitor Service in sync with user settings
+    LaunchedEffect(state.isLoading, state.osRuntime.osFirewallEnabled, state.osRuntime.autoSleepDetectEnabled) {
+        if (!state.isLoading) {
+            if (state.osRuntime.osFirewallEnabled || state.osRuntime.autoSleepDetectEnabled) {
+                SystemOsMonitorService.start(context)
+            } else {
+                SystemOsMonitorService.stop(context)
+            }
+        }
+    }
 
     val warmFilterActive = state.dailyCoreToday?.r1WarmFilterOn == true
     val grayscaleDetoxActive = state.dailyCoreToday?.r3GrayscaleActive == true
@@ -131,6 +170,42 @@ fun MainScreen(
 
                     Box(modifier = Modifier.weight(1f)) {
                         when (state.activeTab) {
+                            ActiveTab.OS -> {
+                                state.stats?.let { stats ->
+                                    OsLauncherScreen(
+                                        stats = stats,
+                                        profile = state.profile,
+                                        ibadahToday = state.ibadahToday,
+                                        dailyCoreToday = state.dailyCoreToday,
+                                        prayerTimes = state.prayerTimesFormatted,
+                                        hydrationPlan = state.hydrationPlan,
+                                        schedule = state.biologicalSchedule,
+                                        perks = state.perks,
+                                        managedApps = state.managedApps,
+                                        activeSessions = state.activeAppSessions,
+                                        sleepToday = state.sleepToday,
+                                        osRuntime = state.osRuntime,
+                                        onTogglePrayer = { viewModel.togglePrayer(it) },
+                                        onQuickHydrate = { viewModel.logHydrationWater(it) },
+                                        onStartDeepRaidLock = { viewModel.startGlobalDeepRaidLock(it) },
+                                        onFinishDeepRaidLock = { viewModel.finishGlobalDeepRaidLock(it) },
+                                        onStartIntentionalSession = { app, mins, purpose, onReady ->
+                                            viewModel.startIntentionalAppSession(app, mins, purpose, onReady)
+                                        },
+                                        onUnlockVaultApp = { app, onUnlocked ->
+                                            viewModel.unlockVaultAppWithGold(app, onUnlocked)
+                                        },
+                                        onEndAppSession = { viewModel.endAppSession(it) },
+                                        onUpdateAppTier = { pkg, tier -> viewModel.updateManagedAppTier(pkg, tier) },
+                                        onRescanInstalledApps = rescanInstalledApps,
+                                        onToggleAutoSleep = { viewModel.toggleAutoSleepDetect(it) },
+                                        onToggleOsFirewall = { viewModel.toggleOsFirewall(it) },
+                                        onOpenMorningBriefing = { showManualBriefing = true },
+                                        modifier = Modifier.padding(16.dp)
+                                    )
+                                }
+                            }
+
                             ActiveTab.STATUS -> {
                                 state.stats?.let { stats ->
                                     StatusScreen(
@@ -254,6 +329,47 @@ fun MainScreen(
                             sleepDurationHours = sleepHrs
                         )
                         showCalibrationDialog = false
+                    }
+                )
+            }
+
+            // Automatic Morning Awakening Briefing (triggered on first morning unlock or manually from OS Home)
+            val autoBriefingReady = !state.isLoading &&
+                state.profile.onboardingCompleted &&
+                !showCalibrationDialog &&
+                state.sleepToday != null &&
+                !state.sleepToday!!.briefingAcknowledged
+            if (autoBriefingReady || showManualBriefing) {
+                val briefingSession = state.sleepToday ?: remember(state.profile) {
+                    val wakeTotalMin = (state.profile.bedtimeHour * 60 + state.profile.bedtimeMinute + state.profile.sleepDurationHours * 60) % 1440
+                    SleepWakeEngine.buildCalibratedSession(
+                        sleptHour = state.profile.bedtimeHour,
+                        sleptMinute = state.profile.bedtimeMinute,
+                        wokeHour = wakeTotalMin / 60,
+                        wokeMinute = wakeTotalMin % 60,
+                        profile = state.profile
+                    )
+                }
+                SystemAwakeningDialog(
+                    session = briefingSession,
+                    profile = state.profile,
+                    hydrationPlan = state.hydrationPlan,
+                    dailyCoreToday = state.dailyCoreToday,
+                    morningBootHours = state.biologicalSchedule.morningBootHours,
+                    onAcknowledge = { startRaidMinutes ->
+                        viewModel.acknowledgeMorningBriefing()
+                        showManualBriefing = false
+                        if (startRaidMinutes != null) {
+                            viewModel.startGlobalDeepRaidLock(startRaidMinutes)
+                        }
+                    },
+                    onCalibrateTimes = { sH, sM, wH, wM ->
+                        viewModel.calibrateSleepSession(sH, sM, wH, wM)
+                    },
+                    onQuickHydrate = { viewModel.logHydrationWater(it) },
+                    onDismiss = {
+                        viewModel.acknowledgeMorningBriefing()
+                        showManualBriefing = false
                     }
                 )
             }
@@ -492,25 +608,38 @@ fun SystemBottomNavigation(
             .fillMaxWidth()
             .background(Color(0xFF0C101A))
             .border(width = 0.5.dp, color = BorderGray)
-            .padding(vertical = 12.dp, horizontal = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val tabGlowColor = { tab: ActiveTab ->
-            if (tab == ActiveTab.SHOP) SystemGold else SystemCyan
-        }
-
         ActiveTab.entries.forEach { tab ->
             val isSelected = activeTab == tab
-            SystemButton(
-                text = tab.name,
-                onClick = { onTabSelected(tab) },
-                enabled = true,
-                glowColor = if (isSelected) tabGlowColor(tab) else Color.Transparent,
+            val accent = if (tab == ActiveTab.SHOP) SystemGold else SystemCyan
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 4.dp)
-            )
+                    .background(
+                        color = if (isSelected) Color(0xFF13223A) else Color(0xFF0F1626),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .border(
+                        width = if (isSelected) 1.dp else 0.5.dp,
+                        color = if (isSelected) accent else BorderGray,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .clickable { onTabSelected(tab) }
+                    .padding(vertical = 11.dp, horizontal = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = tab.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isSelected) accent else TextGray,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

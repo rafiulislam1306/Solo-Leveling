@@ -7,11 +7,14 @@ import {
   ChevronUp,
   Clock,
   Coins,
+  Droplets,
   Flame,
   Lock,
   Moon,
   Shield,
   Sliders,
+  Sparkles,
+  Sunrise,
   Swords,
   Unlock,
 } from 'lucide-react';
@@ -26,17 +29,28 @@ import {
   ManagedApp,
   PenaltyZoneState,
   PrayerName,
+  SleepWakeState,
   StreakState,
   UserSettings,
 } from '../types/system';
 import { getHunterRank } from '../logic/systemEngine';
+import { computeAdjustedHydrationPlan, computeBiologicalSchedule } from '../logic/profileEngine';
+import { calculateDiscountedRewardCost } from '../logic/rankAndPerksEngine';
+import { isExtendedLockoutActive } from '../logic/penaltyEngine';
 import {
+  CORE_PILLAR_META,
   countMandatoryCoreProgress,
   evaluateAppAccess,
   formatCountdownMMSS,
   getNextPrayerInfo,
+  isCorePillarComplete,
   isCurfewWindowActive,
 } from '../logic/systemOsEngine';
+import {
+  computeLiveWakeAnchors,
+  formatTime12hFromMs,
+  isMorningBootActiveWithWake,
+} from '../logic/sleepWakeEngine';
 import {
   SystemButton,
   SystemCard,
@@ -44,6 +58,7 @@ import {
   SystemDivider,
   SystemProgressBar,
 } from '../components/SystemComponents';
+import { SettingsTab } from '../components/SettingsModal';
 
 interface OsHomeScreenProps {
   stats: CharacterStats;
@@ -57,13 +72,22 @@ interface OsHomeScreenProps {
   dungeons: DungeonProject[];
   streak: StreakState;
   settings: UserSettings;
+  sleepWake: SleepWakeState;
   isDeepRaidActive: boolean;
+  effectiveStoreDiscount: number;
+  remainingFreeDistractionMinutes: number;
   onTogglePrayer: (prayer: PrayerName) => void;
+  onQuickHydrate: (deltaMl: number) => void;
+  onQuickVerifyCurfew: () => void;
+  onToggleDungeonFloor: (dungeonId: string, floorId: string) => void;
   onStartDeepRaid: (durationMinutes: number, dungeon: DungeonProject | null) => void;
   onStartIntentionalSession: (app: ManagedApp, durationMinutes: number, purpose: string) => void;
+  onDirectUnlockVaultApp: (app: ManagedApp) => boolean;
+  onUseFreeDistractionMinutes: (minutes: number) => void;
   onEndAppSession: (sessionId: string) => void;
   onNavigateTab: (tab: ActiveTab) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: SettingsTab) => void;
+  onOpenMorningBriefing: () => void;
 }
 
 const RAID_DURATIONS = [25, 50, 90] as const;
@@ -81,13 +105,22 @@ export function OsHomeScreen({
   dungeons,
   streak,
   settings,
+  sleepWake,
   isDeepRaidActive,
+  effectiveStoreDiscount,
+  remainingFreeDistractionMinutes,
   onTogglePrayer,
+  onQuickHydrate,
+  onQuickVerifyCurfew,
+  onToggleDungeonFloor,
   onStartDeepRaid,
   onStartIntentionalSession,
+  onDirectUnlockVaultApp,
+  onUseFreeDistractionMinutes,
   onEndAppSession,
   onNavigateTab,
   onOpenSettings,
+  onOpenMorningBriefing,
 }: OsHomeScreenProps) {
   const [now, setNow] = useState<Date>(() => new Date());
   const [raidDuration, setRaidDuration] = useState<number>(25);
@@ -112,9 +145,39 @@ export function OsHomeScreen({
   const nowMs = now.getTime();
   const rank = getHunterRank(stats.level);
   const inGoldDebt = stats.gold < 0;
+  const penaltyLockoutActive = isExtendedLockoutActive(penaltyZone);
+  const bioSchedule = useMemo(
+    () => computeBiologicalSchedule(profile.bedtime, profile.sleepHours, penaltyLockoutActive),
+    [profile.bedtime, profile.sleepHours, penaltyLockoutActive],
+  );
+  const hydrationPlan = useMemo(
+    () => computeAdjustedHydrationPlan(profile.weightKg, profile.activityLevel, profile.climate),
+    [profile.weightKg, profile.activityLevel, profile.climate],
+  );
   const curfewActive = useMemo(
     () => isCurfewWindowActive(profile.bedtime, profile.sleepHours, now),
     [profile.bedtime, profile.sleepHours, now],
+  );
+  const wakeAnchors = useMemo(
+    () => computeLiveWakeAnchors(sleepWake.todaySession, profile, bioSchedule.morningBootHours),
+    [sleepWake.todaySession, profile, bioSchedule.morningBootHours],
+  );
+  const morningBootActive = useMemo(
+    () =>
+      isMorningBootActiveWithWake(
+        sleepWake.todaySession,
+        profile,
+        bioSchedule.morningBootHours,
+        dailyCoreToday.f2Completed,
+        now,
+      ),
+    [
+      sleepWake.todaySession,
+      profile,
+      bioSchedule.morningBootHours,
+      dailyCoreToday.f2Completed,
+      now,
+    ],
   );
 
   const nextPrayer = useMemo(
@@ -131,6 +194,11 @@ export function OsHomeScreen({
     const activeDungeons = dungeons.filter((d) => !d.isCleared);
     return activeDungeons.find((d) => d.isPinned) ?? activeDungeons[0] ?? null;
   }, [dungeons]);
+
+  const nextPinnedFloor = useMemo(
+    () => pinnedDungeon?.floors.find((f) => !f.completed) ?? null,
+    [pinnedDungeon],
+  );
 
   const liveSessions = useMemo(
     () => activeAppSessions.filter((s) => s.expiresAt > nowMs),
@@ -172,7 +240,7 @@ export function OsHomeScreen({
     const decision = evaluateAppAccess(app, {
       activeSessions: liveSessions,
       isDeepRaidActive,
-      isMorningBootActive: false,
+      isMorningBootActive: morningBootActive,
       isCurfewActive: curfewActive,
       isGoldFrozen: stats.isGoldFrozen,
       inGoldDebt,
@@ -211,7 +279,7 @@ export function OsHomeScreen({
   return (
     <div className="flex flex-col gap-5">
       {/* Top Minimalist OS Clock + Next Prayer Command Header */}
-      <section className="rpg-panel rpg-panel-cyan rounded-xl p-5 sm:p-6">
+      <section className="rpg-panel rpg-panel-cyan rpg-hero-frame rounded-xl p-5 sm:p-6">
         <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
           <div>
             <p className="text-xs font-semibold tracking-wider text-[#67E8F9]">
@@ -257,7 +325,7 @@ export function OsHomeScreen({
             </span>
             <button
               type="button"
-              onClick={onOpenSettings}
+              onClick={() => onOpenSettings('APPS')}
               className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#9FB0C2] transition-colors hover:text-white"
             >
               <Sliders className="h-3.5 w-3.5 text-[#67E8F9]" aria-hidden="true" />
@@ -308,10 +376,62 @@ export function OsHomeScreen({
             )}
           </div>
         </div>
+
+        {/* Automatic Sleep & Wake Synchronization Strip */}
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.07] pt-3.5 text-xs">
+          <div className="flex items-center gap-2.5">
+            <Sunrise className="h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+            {sleepWake.todaySession ? (
+              <div>
+                <p className="font-semibold text-white">
+                  Slept{' '}
+                  <span className="tabular-num text-[#CBD5E1]">
+                    {formatTime12hFromMs(sleepWake.todaySession.sleptAtMs)}
+                  </span>{' '}
+                  → Woke{' '}
+                  <span className="tabular-num text-[#67E8F9]">
+                    {formatTime12hFromMs(sleepWake.todaySession.wokeAtMs)}
+                  </span>
+                </p>
+                <p className="tabular-num mt-0.5 text-[11px] text-[#9FB0C2]">
+                  {sleepWake.todaySession.durationHours}h rest ·{' '}
+                  {sleepWake.todaySession.quality === 'PEAK'
+                    ? 'Peak Recovery'
+                    : sleepWake.todaySession.quality === 'STEADY'
+                      ? 'Steady Tempo'
+                      : 'Recovery Protocol'}{' '}
+                  · {sleepWake.todaySession.source === 'AUTO_INACTIVITY' ? 'Auto-Detected' : 'Calibrated'}
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="font-semibold text-white">
+                  {sleepWake.autoDetectEnabled
+                    ? 'Sleep & Wake Auto-Detect Armed'
+                    : 'Sleep Auto-Detect Paused'}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#9FB0C2]">
+                  {sleepWake.autoDetectEnabled
+                    ? `Tracks overnight rest automatically · Anchors Morning Boot & Caffeine (${wakeAnchors.caffeineUnlockLabel})`
+                    : 'Enable in Settings → Core Rules to wake the System with you automatically'}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenMorningBriefing}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#22D3EE]/35 bg-[#102230] px-3 py-1.5 text-[11px] font-semibold text-[#67E8F9] transition-colors hover:border-[#22D3EE]/75 hover:text-white"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Morning Briefing</span>
+          </button>
+        </div>
       </section>
 
       {/* Active Mode / Lock / Live App Session Banners */}
-      {(penaltyZone.isActive || curfewActive || liveSessions.length > 0) && (
+      {(penaltyZone.isActive || curfewActive || morningBootActive || liveSessions.length > 0) && (
         <div className="flex flex-col gap-3">
           {penaltyZone.isActive && (
             <div className="rpg-panel rpg-panel-red flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3.5">
@@ -332,6 +452,25 @@ export function OsHomeScreen({
               >
                 Open Quests
               </SystemButton>
+            </div>
+          )}
+
+          {morningBootActive && (
+            <div className="rpg-panel rpg-panel-cyan flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
+              <div className="flex items-center gap-2.5">
+                <Shield className="h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+                <p className="text-[#67E8F9]">
+                  <strong>Morning Boot Sanctuary Active</strong> · Tier 3 Dopamine Vault sealed
+                  until {wakeAnchors.morningBootEndLabel} or Morning Boot cleared.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab(ActiveTab.QUESTS)}
+                className="cursor-pointer font-semibold text-white underline underline-offset-4"
+              >
+                Open HUD
+              </button>
             </div>
           )}
 
@@ -415,12 +554,90 @@ export function OsHomeScreen({
               />
             </div>
 
-            <div className="mt-4 flex items-center justify-between gap-2 text-xs">
-              <span className="text-[#9FB0C2]">
-                {coreProgress.missingIds.length === 0
-                  ? 'All mandatory pillars secured today.'
-                  : `${coreProgress.missingIds.length} pillar${coreProgress.missingIds.length === 1 ? '' : 's'} left before midnight.`}
-              </span>
+            {/* Actionable 1-Glance Core Checklist */}
+            <ul className="mt-3.5 divide-y divide-white/[0.06] rounded-lg border border-white/[0.07] bg-[#0A111A] px-3">
+              {settings.mandatoryCoreIds.map((pillarId) => {
+                const meta = CORE_PILLAR_META.find((m) => m.id === pillarId);
+                if (!meta) return null;
+                const done = isCorePillarComplete(pillarId, dailyCoreToday, profile);
+                return (
+                  <li
+                    key={pillarId}
+                    className="flex items-center justify-between gap-2 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                          done
+                            ? 'border-[#10B981] bg-[#10B981] text-[#04140E]'
+                            : 'border-[#546E88] bg-[#070C13]'
+                        }`}
+                      >
+                        {done && <Check className="h-3 w-3" aria-hidden="true" />}
+                      </span>
+                      <span
+                        className={`truncate ${
+                          done ? 'text-[#677B8E] line-through' : 'font-medium text-[#E6EEF5]'
+                        }`}
+                      >
+                        {meta.shortName}
+                      </span>
+                    </div>
+
+                    {done ? (
+                      <span className="shrink-0 text-[11px] font-semibold text-[#34D399]">
+                        Secured
+                      </span>
+                    ) : pillarId === 'HYDRATION' ? (
+                      <button
+                        type="button"
+                        onClick={() => onQuickHydrate(250)}
+                        aria-label="Quick add 250 ml water"
+                        className="tabular-num inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[#22D3EE]/35 bg-[#122637] px-2 py-1 text-[11px] font-semibold text-[#67E8F9] hover:border-[#22D3EE]/70 hover:text-white"
+                      >
+                        <Droplets className="h-3 w-3" aria-hidden="true" />
+                        <span>
+                          {dailyCoreToday.c2WaterMl}/{hydrationPlan.morningTargetMl} +250ml
+                        </span>
+                      </button>
+                    ) : pillarId === 'CURFEW' ? (
+                      <button
+                        type="button"
+                        onClick={onQuickVerifyCurfew}
+                        className="shrink-0 cursor-pointer rounded-md border border-[#EAB308]/35 bg-[#251D0C] px-2 py-1 text-[11px] font-semibold text-[#FDE047] hover:border-[#EAB308]/70 hover:text-white"
+                      >
+                        Verify Curfew
+                      </button>
+                    ) : pillarId === 'FOCUS' ? (
+                      <button
+                        type="button"
+                        onClick={() => onStartDeepRaid(raidDuration, pinnedDungeon)}
+                        className="shrink-0 cursor-pointer rounded-md border border-[#22D3EE]/35 bg-[#122637] px-2 py-1 text-[11px] font-semibold text-[#67E8F9] hover:border-[#22D3EE]/70 hover:text-white"
+                      >
+                        Start {raidDuration}m
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab(ActiveTab.QUESTS)}
+                        className="shrink-0 cursor-pointer text-[11px] font-semibold text-[#67E8F9] hover:text-white"
+                      >
+                        Open →
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div className="mt-3.5 flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => onOpenSettings('RULES')}
+                className="cursor-pointer text-[11px] font-medium text-[#9FB0C2] hover:text-white"
+              >
+                Customize Core ({coreProgress.total})
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigateTab(ActiveTab.QUESTS)}
@@ -447,29 +664,45 @@ export function OsHomeScreen({
             </div>
 
             {pinnedDungeon && (
-              <div className="mt-3">
-                <div className="mb-1.5 flex items-center justify-between text-xs text-[#9FB0C2]">
-                  <span>
-                    Floors Cleared:{' '}
-                    <strong className="tabular-num text-white">
-                      {pinnedDungeon.floors.filter((f) => f.completed).length}/
-                      {pinnedDungeon.floors.length}
-                    </strong>
-                  </span>
-                  <span className="tabular-num text-[#67E8F9]">
-                    {pinnedDungeon.focusedMinutesTotal}m focused
-                  </span>
+              <div className="mt-3 flex flex-col gap-2.5">
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-xs text-[#9FB0C2]">
+                    <span>
+                      Floors Cleared:{' '}
+                      <strong className="tabular-num text-white">
+                        {pinnedDungeon.floors.filter((f) => f.completed).length}/
+                        {pinnedDungeon.floors.length}
+                      </strong>
+                    </span>
+                    <span className="tabular-num text-[#67E8F9]">
+                      {pinnedDungeon.focusedMinutesTotal}m focused
+                    </span>
+                  </div>
+                  <SystemProgressBar
+                    progress={
+                      pinnedDungeon.floors.length > 0
+                        ? pinnedDungeon.floors.filter((f) => f.completed).length /
+                          pinnedDungeon.floors.length
+                        : 0
+                    }
+                    barTone="cyan"
+                    label="Pinned dungeon progress"
+                  />
                 </div>
-                <SystemProgressBar
-                  progress={
-                    pinnedDungeon.floors.length > 0
-                      ? pinnedDungeon.floors.filter((f) => f.completed).length /
-                        pinnedDungeon.floors.length
-                      : 0
-                  }
-                  barTone="cyan"
-                  label="Pinned dungeon progress"
-                />
+
+                {nextPinnedFloor && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleDungeonFloor(pinnedDungeon.id, nextPinnedFloor.id)}
+                    className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.08] bg-[#0A111A] px-3 py-2 text-left text-xs transition-colors hover:border-[#22D3EE]/50"
+                  >
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border border-[#546E88] bg-[#070C13]" />
+                    <span className="min-w-0 flex-1 text-[#E6EEF5]">
+                      <span className="mr-1 font-semibold text-[#67E8F9]">Next Floor:</span>
+                      {nextPinnedFloor.title}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -724,42 +957,110 @@ export function OsHomeScreen({
         </SystemDialog>
       )}
 
-      {/* Tier 3 Dopamine Vault Gate Modal */}
-      {vaultGateInfo && (
-        <SystemDialog
-          title={`${vaultGateInfo.app.name} Sealed`}
-          subtitle="Tier 3 Dopamine Vault Firewall"
-          onDismiss={() => setVaultGateInfo(null)}
-        >
-          <div className="flex flex-col gap-4">
-            <div className="flex items-start gap-3 rounded-lg border border-[#EAB308]/35 bg-[#1D1709] p-4 text-xs">
-              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
-              <div>
-                <p className="font-semibold text-[#FDE047]">Access Blocked by System OS</p>
-                <p className="mt-1 leading-relaxed text-[#CBD5E1]">{vaultGateInfo.reason}</p>
+      {/* Tier 3 Dopamine Vault Gate Modal (with 1-Tap Direct Gold / SEN Pass Unlock) */}
+      {vaultGateInfo && (() => {
+        const baseCost = vaultGateInfo.app.passCostGold ?? 40;
+        const discountedCost = calculateDiscountedRewardCost(baseCost, effectiveStoreDiscount);
+        const passMin = vaultGateInfo.app.passDurationMinutes ?? 30;
+        const canAffordNow = !vaultGateInfo.hardBlocked && stats.gold >= discountedCost;
+        const canUseFreeSen = !vaultGateInfo.hardBlocked && remainingFreeDistractionMinutes > 0;
+        return (
+          <SystemDialog
+            title={`${vaultGateInfo.app.name} Sealed`}
+            subtitle="Tier 3 Dopamine Vault Firewall"
+            onDismiss={() => setVaultGateInfo(null)}
+          >
+            <div className="flex flex-col gap-4">
+              <div className="flex items-start gap-3 rounded-lg border border-[#EAB308]/35 bg-[#1D1709] p-4 text-xs">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#EAB308]" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold text-[#FDE047]">Access Blocked by System OS</p>
+                  <p className="mt-1 leading-relaxed text-[#CBD5E1]">{vaultGateInfo.reason}</p>
+                </div>
+              </div>
+
+              {!vaultGateInfo.hardBlocked && (
+                <div className="flex flex-col gap-2.5 rounded-lg border border-white/[0.08] bg-[#0B121C] p-3.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#9FB0C2]">Your Gold Balance</span>
+                    <span className="tabular-num font-bold text-[#FDE047]">{stats.gold} G</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#9FB0C2]">
+                      {passMin}m Unlock Pass
+                      {effectiveStoreDiscount > 0 ? ` (-${effectiveStoreDiscount}% Tax)` : ''}
+                    </span>
+                    <span className="tabular-num font-bold text-white">
+                      {discountedCost} G
+                      {discountedCost < baseCost && (
+                        <span className="ml-1.5 text-[11px] font-normal text-[#677B8E] line-through">
+                          {baseCost} G
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  <SystemButton
+                    glowTone="gold"
+                    variant={canAffordNow ? 'solid' : 'subtle'}
+                    disabled={!canAffordNow}
+                    onClick={() => {
+                      const app = vaultGateInfo.app;
+                      const ok = onDirectUnlockVaultApp(app);
+                      if (ok) {
+                        setVaultGateInfo(null);
+                        setLaunchedUtilityApp(app);
+                      }
+                    }}
+                    className="mt-1 w-full"
+                  >
+                    <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {canAffordNow
+                        ? `Unlock ${vaultGateInfo.app.name} for ${passMin}m (${discountedCost} G)`
+                        : `Need ${Math.max(0, discountedCost - stats.gold)} More Gold`}
+                    </span>
+                  </SystemButton>
+
+                  {canUseFreeSen && (
+                    <SystemButton
+                      glowTone="cyan"
+                      onClick={() => {
+                        const mins = Math.min(5, remainingFreeDistractionMinutes);
+                        const app = vaultGateInfo.app;
+                        onUseFreeDistractionMinutes(mins);
+                        setVaultGateInfo(null);
+                        setLaunchedUtilityApp(app);
+                      }}
+                      className="w-full"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Use {Math.min(5, remainingFreeDistractionMinutes)}m SEN Free Shield</span>
+                    </SystemButton>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <SystemButton glowTone="gray" onClick={() => setVaultGateInfo(null)}>
+                  Stay Focused
+                </SystemButton>
+                {!vaultGateInfo.hardBlocked && (
+                  <SystemButton
+                    glowTone="gold"
+                    onClick={() => {
+                      setVaultGateInfo(null);
+                      onNavigateTab(ActiveTab.SHOP);
+                    }}
+                  >
+                    Open System Shop
+                  </SystemButton>
+                )}
               </div>
             </div>
-
-            <div className="flex justify-end gap-2">
-              <SystemButton glowTone="gray" onClick={() => setVaultGateInfo(null)}>
-                Stay Focused
-              </SystemButton>
-              {!vaultGateInfo.hardBlocked && (
-                <SystemButton
-                  glowTone="gold"
-                  variant="solid"
-                  onClick={() => {
-                    setVaultGateInfo(null);
-                    onNavigateTab(ActiveTab.SHOP);
-                  }}
-                >
-                  Open System Shop
-                </SystemButton>
-              )}
-            </div>
-          </div>
-        </SystemDialog>
-      )}
+          </SystemDialog>
+        );
+      })()}
 
       {/* Clean Distraction-Free App Launch Confirmation Dialog (Web Preview OS Simulation) */}
       {launchedUtilityApp && (

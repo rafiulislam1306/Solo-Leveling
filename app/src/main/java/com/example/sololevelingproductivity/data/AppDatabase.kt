@@ -142,6 +142,69 @@ interface SystemHistoryDao {
     suspend fun insertEvent(event: SystemHistoryEntity)
 }
 
+@Dao
+interface ManagedAppDao {
+    @Query("SELECT * FROM managed_apps ORDER BY appName ASC")
+    fun getAllManagedAppsFlow(): Flow<List<ManagedAppEntity>>
+
+    @Query("SELECT * FROM managed_apps ORDER BY appName ASC")
+    suspend fun getAllManagedAppsDirect(): List<ManagedAppEntity>
+
+    @Query("SELECT * FROM managed_apps WHERE packageName = :packageName LIMIT 1")
+    suspend fun getManagedApp(packageName: String): ManagedAppEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(apps: List<ManagedAppEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(app: ManagedAppEntity)
+}
+
+@Dao
+interface ActiveAppSessionDao {
+    @Query("SELECT * FROM active_app_sessions ORDER BY expiresAtMs ASC")
+    fun getActiveSessionsFlow(): Flow<List<ActiveAppSessionEntity>>
+
+    @Query("SELECT * FROM active_app_sessions WHERE expiresAtMs > :nowMs")
+    suspend fun getLiveSessionsDirect(nowMs: Long): List<ActiveAppSessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSession(session: ActiveAppSessionEntity)
+
+    @Query("DELETE FROM active_app_sessions WHERE id = :id")
+    suspend fun deleteSession(id: String)
+
+    @Query("DELETE FROM active_app_sessions WHERE expiresAtMs <= :nowMs")
+    suspend fun purgeExpiredSessions(nowMs: Long)
+}
+
+@Dao
+interface SleepSessionDao {
+    @Query("SELECT * FROM sleep_sessions WHERE date = :date LIMIT 1")
+    fun getSleepForDateFlow(date: String): Flow<SleepSessionEntity?>
+
+    @Query("SELECT * FROM sleep_sessions WHERE date = :date LIMIT 1")
+    suspend fun getSleepForDateDirect(date: String): SleepSessionEntity?
+
+    @Query("SELECT * FROM sleep_sessions ORDER BY date DESC LIMIT 14")
+    fun getRecentSleepSessionsFlow(): Flow<List<SleepSessionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(session: SleepSessionEntity)
+}
+
+@Dao
+interface OsRuntimeStateDao {
+    @Query("SELECT * FROM os_runtime_state WHERE id = 1 LIMIT 1")
+    fun getRuntimeStateFlow(): Flow<OsRuntimeStateEntity?>
+
+    @Query("SELECT * FROM os_runtime_state WHERE id = 1 LIMIT 1")
+    suspend fun getRuntimeStateDirect(): OsRuntimeStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(state: OsRuntimeStateEntity)
+}
+
 class Converters {
     @TypeConverter
     fun fromDifficulty(value: QuestDifficulty): String = value.name
@@ -166,9 +229,13 @@ class Converters {
         DailyCoreEntity::class,
         PenaltyZoneEntity::class,
         BiomarkerEntity::class,
-        SystemHistoryEntity::class
+        SystemHistoryEntity::class,
+        ManagedAppEntity::class,
+        ActiveAppSessionEntity::class,
+        SleepSessionEntity::class,
+        OsRuntimeStateEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -182,6 +249,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun penaltyZoneDao(): PenaltyZoneDao
     abstract fun biomarkerDao(): BiomarkerDao
     abstract fun systemHistoryDao(): SystemHistoryDao
+    abstract fun managedAppDao(): ManagedAppDao
+    abstract fun activeAppSessionDao(): ActiveAppSessionDao
+    abstract fun sleepSessionDao(): SleepSessionDao
+    abstract fun osRuntimeStateDao(): OsRuntimeStateDao
 
     companion object {
         @Volatile
@@ -202,3 +273,4 @@ abstract class AppDatabase : RoomDatabase() {
         }
     }
 }
+

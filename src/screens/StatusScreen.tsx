@@ -260,7 +260,7 @@ export function StatusScreen({
     <div className="flex flex-col gap-6">
       {/* Top Hunter Identity Card (Faithful to Dark Fantasy RPG Status Reference) */}
       <section
-        className={`rpg-panel rounded-xl p-5 sm:p-6 ${
+        className={`rpg-panel rpg-hero-frame rounded-xl p-5 sm:p-6 ${
           penaltyZone.isActive ? 'rpg-panel-red' : 'rpg-panel-cyan'
         }`}
       >

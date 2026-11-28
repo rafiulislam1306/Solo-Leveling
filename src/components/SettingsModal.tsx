@@ -20,13 +20,19 @@ import {
   UserSettings,
 } from '../types/system';
 import { CORE_PILLAR_META } from '../logic/systemOsEngine';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SystemButton, SystemDialog, SystemDivider } from './SystemComponents';
+
+export type SettingsTab = 'GENERAL' | 'APPS' | 'RULES';
 
 interface SettingsModalProps {
   hunterName: string;
   settings: UserSettings;
   managedApps: ManagedApp[];
+  autoDetectSleepEnabled: boolean;
+  initialSection?: SettingsTab;
   onUpdateSettings: (next: UserSettings) => void;
+  onToggleAutoDetectSleep: (enabled: boolean) => void;
   onOpenCalibrate: () => void;
   onUpdateAppTier: (appId: string, nextTier: AppTier) => void;
   onAddManagedApp: (name: string, category: string, tier: AppTier, passCost?: number, passMin?: number) => void;
@@ -37,13 +43,14 @@ interface SettingsModalProps {
   onDismiss: () => void;
 }
 
-type SettingsTab = 'GENERAL' | 'APPS' | 'RULES';
-
 export function SettingsModal({
   hunterName,
   settings,
   managedApps,
+  autoDetectSleepEnabled,
+  initialSection = 'GENERAL',
   onUpdateSettings,
+  onToggleAutoDetectSleep,
   onOpenCalibrate,
   onUpdateAppTier,
   onAddManagedApp,
@@ -53,7 +60,7 @@ export function SettingsModal({
   onResetToZero,
   onDismiss,
 }: SettingsModalProps) {
-  const [section, setSection] = useState<SettingsTab>('GENERAL');
+  const [section, setSection] = useState<SettingsTab>(initialSection);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -247,6 +254,7 @@ export function SettingsModal({
             <SystemDivider glowTone="gray" className="my-1" />
 
             {/* Action Stack Matching Reference Settings Screen */}
+            <PWAInstallButton variant="full" alwaysShowGuideFallback />
             <SystemButton
               glowTone="gray"
               onClick={() => {
@@ -497,6 +505,27 @@ export function SettingsModal({
                   </label>
                 );
               })}
+            </div>
+
+            <div className="rounded-lg border border-[#22D3EE]/25 bg-[#0A1520] p-3.5">
+              <label className="flex cursor-pointer items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-white">
+                    Automatic Sleep &amp; Wake Detection
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-[#9FB0C2]">
+                    Detects overnight sleep and wake-up automatically from inactivity gaps and opens
+                    your Morning Awakening Briefing with dynamic circadian anchors. On Native
+                    Android (Phase 2), this connects directly to lockscreen &amp; Sleep API events.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={autoDetectSleepEnabled}
+                  onChange={(e) => onToggleAutoDetectSleep(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#22D3EE]"
+                />
+              </label>
             </div>
           </div>
         )}

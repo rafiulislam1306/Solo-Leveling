@@ -5,16 +5,23 @@ import androidx.lifecycle.viewModelScope
 import com.example.sololevelingproductivity.config.QuestDifficulty
 import com.example.sololevelingproductivity.config.StatType
 import com.example.sololevelingproductivity.config.SystemConfig
+import com.example.sololevelingproductivity.data.ActiveAppSessionEntity
 import com.example.sololevelingproductivity.data.BiomarkerEntity
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
 import com.example.sololevelingproductivity.data.DailyCoreEntity
 import com.example.sololevelingproductivity.data.HunterProfileEntity
 import com.example.sololevelingproductivity.data.IbadahEntity
+import com.example.sololevelingproductivity.data.ManagedAppEntity
+import com.example.sololevelingproductivity.data.OsRuntimeStateEntity
 import com.example.sololevelingproductivity.data.PenaltyZoneEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.RewardEntity
+import com.example.sololevelingproductivity.data.SleepSessionEntity
 import com.example.sololevelingproductivity.data.SystemHistoryEntity
 import com.example.sololevelingproductivity.data.SystemRepository
+import com.example.sololevelingproductivity.launcher.AppTier
+import com.example.sololevelingproductivity.launcher.InstalledAppsHelper
+import com.example.sololevelingproductivity.launcher.SleepWakeEngine
 import com.example.sololevelingproductivity.logic.ActiveStatPerks
 import com.example.sololevelingproductivity.logic.BiologicalSchedule
 import com.example.sololevelingproductivity.logic.ComputedRankAssessment
@@ -37,6 +44,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -58,6 +66,7 @@ sealed interface SystemNotification {
 }
 
 enum class ActiveTab {
+    OS,
     STATUS,
     QUESTS,
     SHOP
@@ -73,6 +82,10 @@ data class MainUiState(
     val penaltyZone: PenaltyZoneEntity = PenaltyEngine.createDefaultPenaltyZone(),
     val biomarkers: BiomarkerEntity = RankAndPerksEngine.createDefaultBiomarkers(),
     val historyLog: List<SystemHistoryEntity> = emptyList(),
+    val managedApps: List<ManagedAppEntity> = emptyList(),
+    val activeAppSessions: List<ActiveAppSessionEntity> = emptyList(),
+    val sleepToday: SleepSessionEntity? = null,
+    val osRuntime: OsRuntimeStateEntity = OsRuntimeStateEntity(),
     val prayerTimesFormatted: Map<String, String> = emptyMap(),
     val hydrationPlan: HydrationPlan = ProfileEngine.calculateHydrationPlan(ProfileEngine.DEFAULT_WEIGHT_KG),
     val biologicalSchedule: BiologicalSchedule = ProfileEngine.calculateBiologicalSchedule(),
@@ -93,7 +106,7 @@ data class MainUiState(
         RankAndPerksEngine.createDefaultBiomarkers()
     ),
     val isPenaltyLockoutActive: Boolean = false,
-    val activeTab: ActiveTab = ActiveTab.STATUS,
+    val activeTab: ActiveTab = ActiveTab.OS,
     val notification: SystemNotification? = null,
     val isLoading: Boolean = true
 )
@@ -113,9 +126,22 @@ private data class SystemModulesBundle(
     val history: List<SystemHistoryEntity>
 )
 
+private data class OsLauncherBundle(
+    val managedApps: List<ManagedAppEntity>,
+    val activeAppSessions: List<ActiveAppSessionEntity>,
+    val sleepToday: SleepSessionEntity?,
+    val osRuntime: OsRuntimeStateEntity?
+)
+
+private data class UiControlBundle(
+    val activeTab: ActiveTab,
+    val notification: SystemNotification?,
+    val isLoading: Boolean
+)
+
 class MainScreenViewModel(private val repository: SystemRepository) : ViewModel() {
 
-    private val _activeTab = MutableStateFlow(ActiveTab.STATUS)
+    private val _activeTab = MutableStateFlow(ActiveTab.OS)
     private val _notification = MutableStateFlow<SystemNotification?>(null)
     private val _isLoading = MutableStateFlow(true)
 
@@ -126,6 +152,7 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
     private val todayStr: String = getTodayDateString()
     private val _ibadahToday = repository.getIbadahForDateFlow(todayStr)
     private val _dailyCoreToday = repository.getDailyCoreFlow(todayStr)
+    private val _sleepToday = repository.getSleepForDateFlow(todayStr)
 
     private val coreFlows = combine(
         repository.characterStats,
@@ -146,13 +173,29 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         SystemModulesBundle(dailyCore, penaltyZone, biomarkers, history)
     }
 
-    val uiState: StateFlow<MainUiState> = combine(
-        coreFlows,
-        moduleFlows,
+    private val osFlows = combine(
+        repository.managedApps,
+        repository.activeAppSessions,
+        _sleepToday,
+        repository.osRuntimeState
+    ) { managedApps, activeAppSessions, sleepToday, osRuntime ->
+        OsLauncherBundle(managedApps, activeAppSessions, sleepToday, osRuntime)
+    }
+
+    private val uiControlFlows = combine(
         _activeTab,
         _notification,
         _isLoading
-    ) { core, modules, activeTab, notification, isLoading ->
+    ) { activeTab, notification, isLoading ->
+        UiControlBundle(activeTab, notification, isLoading)
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        coreFlows,
+        moduleFlows,
+        osFlows,
+        uiControlFlows
+    ) { core, modules, osData, uiCtrl ->
         val profile = core.profile ?: HunterProfileEntity()
         val penalty = modules.penaltyZone ?: PenaltyEngine.createDefaultPenaltyZone()
         val biomarkers = modules.biomarkers ?: RankAndPerksEngine.createDefaultBiomarkers()
@@ -194,15 +237,19 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
             penaltyZone = penalty,
             biomarkers = biomarkers,
             historyLog = modules.history,
+            managedApps = osData.managedApps,
+            activeAppSessions = osData.activeAppSessions,
+            sleepToday = osData.sleepToday,
+            osRuntime = osData.osRuntime ?: OsRuntimeStateEntity(),
             prayerTimesFormatted = timesFormatted,
             hydrationPlan = hydration,
             biologicalSchedule = schedule,
             perks = perks,
             rankAssessment = rankAssessment,
             isPenaltyLockoutActive = lockoutActive,
-            activeTab = activeTab,
-            notification = notification,
-            isLoading = core.stats == null || isLoading
+            activeTab = uiCtrl.activeTab,
+            notification = uiCtrl.notification,
+            isLoading = core.stats == null || uiCtrl.isLoading
         )
     }.stateIn(
         scope = viewModelScope,
@@ -228,6 +275,11 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         if (repository.getBiomarkerDirect() == null) {
             repository.updateBiomarkers(RankAndPerksEngine.createDefaultBiomarkers())
         }
+        if (repository.getOsRuntimeStateDirect() == null) {
+            repository.upsertOsRuntimeState(OsRuntimeStateEntity())
+        }
+        repository.purgeExpiredAppSessions(System.currentTimeMillis())
+
         // Seed official [E2] presets on fresh install
         if (repository.getAllRewardsDirect().isEmpty()) {
             RankAndPerksEngine.createDefaultBlueprintRewards().forEach { reward ->
@@ -1056,6 +1108,205 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
                     cost = effectiveCost
                 )
             }
+        }
+    }
+
+    // --- Phase 2: Native Android System OS Launcher & 3-Tier App Firewall ---
+    fun syncInstalledApps(scanned: List<ManagedAppEntity>) {
+        viewModelScope.launch {
+            if (scanned.isNotEmpty()) {
+                repository.upsertManagedApps(scanned)
+            }
+        }
+    }
+
+    fun updateManagedAppTier(packageName: String, newTier: AppTier) {
+        viewModelScope.launch {
+            val all = repository.getAllManagedAppsDirect()
+            val target = all.firstOrNull { it.packageName == packageName } ?: return@launch
+            val (defaultCost, defaultDuration) = InstalledAppsHelper.defaultPassCostFor(
+                target.packageName,
+                target.appName
+            )
+            repository.upsertManagedApp(
+                target.copy(
+                    tier = newTier.name,
+                    category = when (newTier) {
+                        AppTier.ESSENTIAL -> "Utility"
+                        AppTier.INTENTIONAL -> "Work"
+                        AppTier.VAULT -> "Vault"
+                    },
+                    passCostGold = if (newTier == AppTier.VAULT && target.passCostGold <= 0) defaultCost else target.passCostGold,
+                    passDurationMinutes = if (newTier == AppTier.VAULT && target.passDurationMinutes <= 0) defaultDuration else target.passDurationMinutes
+                )
+            )
+        }
+    }
+
+    fun startIntentionalAppSession(
+        app: ManagedAppEntity,
+        durationMinutes: Int,
+        purpose: String,
+        onReady: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            repository.purgeExpiredAppSessions(nowMs)
+            val safeDuration = durationMinutes.coerceIn(5, 120)
+            val cleanPurpose = purpose.trim().ifBlank { "Intentional task" }
+            repository.insertAppSession(
+                ActiveAppSessionEntity(
+                    id = UUID.randomUUID().toString(),
+                    packageName = app.packageName,
+                    appName = app.appName,
+                    kind = "INTENTIONAL",
+                    purpose = cleanPurpose,
+                    startedAtMs = nowMs,
+                    expiresAtMs = nowMs + safeDuration * 60_000L
+                )
+            )
+            logHistory(
+                date = todayStr,
+                category = "OS",
+                severity = "INFO",
+                message = "[TIER 2 TIMEBOX] ${app.appName} (${safeDuration}m): $cleanPurpose"
+            )
+            onReady()
+        }
+    }
+
+    fun unlockVaultAppWithGold(
+        app: ManagedAppEntity,
+        onUnlocked: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val stats = repository.getStatsDirect() ?: return@launch
+            if (stats.isGoldFrozen || stats.gold < 0) return@launch
+
+            val perks = RankAndPerksEngine.computeActiveStatPerks(stats)
+            val effectiveCost = RankAndPerksEngine.calculateDiscountedRewardCost(
+                baseCost = app.passCostGold,
+                senDiscountPercent = perks.senGoldTaxDiscountPercent
+            )
+            if (stats.gold < effectiveCost) return@launch
+
+            val nowMs = System.currentTimeMillis()
+            repository.purgeExpiredAppSessions(nowMs)
+            repository.updateStats(stats.copy(gold = stats.gold - effectiveCost))
+            val durationMin = app.passDurationMinutes.coerceIn(10, 120)
+            repository.insertAppSession(
+                ActiveAppSessionEntity(
+                    id = UUID.randomUUID().toString(),
+                    packageName = app.packageName,
+                    appName = app.appName,
+                    kind = "GOLD_PASS",
+                    purpose = "Dopamine Vault Pass (-${effectiveCost} G)",
+                    startedAtMs = nowMs,
+                    expiresAtMs = nowMs + durationMin * 60_000L
+                )
+            )
+            logHistory(
+                date = todayStr,
+                category = "OS",
+                severity = "INFO",
+                message = "[DOPAMINE VAULT UNLOCKED] ${app.appName} for ${durationMin}m (-${effectiveCost} G)."
+            )
+            onUnlocked()
+        }
+    }
+
+    fun endAppSession(sessionId: String) {
+        viewModelScope.launch {
+            repository.deleteAppSession(sessionId)
+        }
+    }
+
+    fun startGlobalDeepRaidLock(durationMinutes: Int) {
+        viewModelScope.launch {
+            val runtime = repository.getOsRuntimeStateDirect() ?: OsRuntimeStateEntity()
+            val safeDuration = durationMinutes.coerceIn(5, 180)
+            repository.upsertOsRuntimeState(
+                runtime.copy(
+                    deepRaidStartedAtMs = System.currentTimeMillis(),
+                    deepRaidDurationMinutes = safeDuration
+                )
+            )
+            logHistory(
+                date = todayStr,
+                category = "OS",
+                severity = "INFO",
+                message = "[DEEP RAID FOCUS LOCK ARMED] ${safeDuration}m system-wide lock active."
+            )
+        }
+    }
+
+    fun finishGlobalDeepRaidLock(completed: Boolean) {
+        viewModelScope.launch {
+            val runtime = repository.getOsRuntimeStateDirect() ?: OsRuntimeStateEntity()
+            val startedAt = runtime.deepRaidStartedAtMs
+            val plannedMinutes = runtime.deepRaidDurationMinutes.coerceAtLeast(5)
+            repository.upsertOsRuntimeState(
+                runtime.copy(
+                    deepRaidStartedAtMs = 0L
+                )
+            )
+            if (startedAt > 0L) {
+                val elapsedMinutes = ((System.currentTimeMillis() - startedAt) / 60_000L).toInt().coerceAtLeast(1)
+                if (completed) {
+                    completeDeepRaid(max(elapsedMinutes, plannedMinutes))
+                } else {
+                    logDeepRaidBailout(elapsedMinutes, "Ended early from OS Launcher")
+                }
+            }
+        }
+    }
+
+    fun acknowledgeMorningBriefing() {
+        viewModelScope.launch {
+            val existing = repository.getSleepForDateDirect(todayStr)
+            if (existing != null && !existing.briefingAcknowledged) {
+                repository.upsertSleepSession(existing.copy(briefingAcknowledged = true))
+            }
+        }
+    }
+
+    fun calibrateSleepSession(sleptHour: Int, sleptMin: Int, wokeHour: Int, wokeMin: Int) {
+        viewModelScope.launch {
+            val profile = repository.getProfileDirect() ?: HunterProfileEntity()
+            val calibrated = SleepWakeEngine.buildCalibratedSession(
+                sleptHour = sleptHour,
+                sleptMinute = sleptMin,
+                wokeHour = wokeHour,
+                wokeMinute = wokeMin,
+                profile = profile
+            )
+            repository.upsertSleepSession(calibrated)
+            if (calibrated.curfewHonored && calibrated.durationHours >= (profile.sleepDurationHours - 0.5).coerceAtLeast(4.0)) {
+                val todayCore = getOrCreateTodayCore()
+                if (!todayCore.r2Completed) {
+                    repository.updateDailyCore(todayCore.copy(r2Completed = true))
+                }
+            }
+            logHistory(
+                date = todayStr,
+                category = "OS",
+                severity = "INFO",
+                message = "[SLEEP CALIBRATED] ${SleepWakeEngine.formatTime12h(calibrated.sleptAtMs)} -> ${SleepWakeEngine.formatTime12h(calibrated.wokeAtMs)} (${calibrated.durationHours}h)."
+            )
+        }
+    }
+
+    fun toggleAutoSleepDetect(enabled: Boolean) {
+        viewModelScope.launch {
+            val runtime = repository.getOsRuntimeStateDirect() ?: OsRuntimeStateEntity()
+            repository.upsertOsRuntimeState(runtime.copy(autoSleepDetectEnabled = enabled))
+        }
+    }
+
+    fun toggleOsFirewall(enabled: Boolean) {
+        viewModelScope.launch {
+            val runtime = repository.getOsRuntimeStateDirect() ?: OsRuntimeStateEntity()
+            repository.upsertOsRuntimeState(runtime.copy(osFirewallEnabled = enabled))
         }
     }
 }

@@ -1,21 +1,32 @@
 package com.example.sololevelingproductivity.ui.main
 
 import com.example.sololevelingproductivity.config.SystemConfig
+import com.example.sololevelingproductivity.data.ActiveAppSessionEntity
 import com.example.sololevelingproductivity.data.BiomarkerEntity
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
 import com.example.sololevelingproductivity.data.DailyCoreEntity
 import com.example.sololevelingproductivity.data.HunterProfileEntity
 import com.example.sololevelingproductivity.data.IbadahEntity
+import com.example.sololevelingproductivity.data.ManagedAppEntity
+import com.example.sololevelingproductivity.data.OsRuntimeStateEntity
 import com.example.sololevelingproductivity.data.PenaltyZoneEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.RewardEntity
+import com.example.sololevelingproductivity.data.SleepSessionEntity
 import com.example.sololevelingproductivity.data.SystemHistoryEntity
 import com.example.sololevelingproductivity.data.SystemRepository
+import com.example.sololevelingproductivity.launcher.AppAccessStatus
+import com.example.sololevelingproductivity.launcher.AppFirewallContext
+import com.example.sololevelingproductivity.launcher.AppFirewallEngine
+import com.example.sololevelingproductivity.launcher.AppTier
+import com.example.sololevelingproductivity.launcher.SleepQualityTier
+import com.example.sololevelingproductivity.launcher.SleepWakeEngine
 import com.example.sololevelingproductivity.logic.DailyCoreEngine
 import com.example.sololevelingproductivity.logic.PenaltyEngine
 import com.example.sololevelingproductivity.logic.ProfileEngine
 import com.example.sololevelingproductivity.logic.RankAndPerksEngine
 import com.example.sololevelingproductivity.logic.SurvivalOption
+import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -54,9 +65,10 @@ class MainScreenViewModelTest {
         val viewModel = MainScreenViewModel(fakeRepository)
         advanceUntilIdle()
 
-        assertEquals(ActiveTab.STATUS, viewModel.uiState.value.activeTab)
+        assertEquals(ActiveTab.OS, viewModel.uiState.value.activeTab)
         assertNotNull(fakeRepository.getStatsDirect())
         assertNotNull(fakeRepository.getProfileDirect())
+        assertNotNull(fakeRepository.getOsRuntimeStateDirect())
         assertTrue(fakeRepository.getAllRewardsDirect().size == 4)
         assertTrue(fakeRepository.ibadahCount() >= 1)
         assertTrue(fakeRepository.dailyCoreCount() >= 1)
@@ -181,6 +193,88 @@ class MainScreenViewModelTest {
         assertEquals("S-Rank", assessment.cognitiveRank)
         assertEquals("S-Rank", assessment.overallBiomarkerRank)
     }
+
+    @Test
+    fun sleepWakeEngine_detectsOvernightLockscreenSleepAndAnchorsMorningSchedule() {
+        val profile = HunterProfileEntity(
+            bedtimeHour = 23,
+            bedtimeMinute = 0,
+            sleepDurationHours = 7
+        )
+        val sleepCal = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 26, 22, 50, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val wakeCal = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 27, 5, 50, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        val detected = SleepWakeEngine.detectOvernightWake(
+            lastScreenOffMs = sleepCal.timeInMillis,
+            wakeNowMs = wakeCal.timeInMillis,
+            existingTodaySession = null,
+            profile = profile,
+            autoDetectEnabled = true
+        )
+        assertNotNull(detected)
+        assertEquals(7.0, detected!!.durationHours, 0.01)
+        assertEquals(SleepQualityTier.PEAK.name, detected.quality)
+        assertTrue(detected.curfewHonored)
+        assertFalse(detected.briefingAcknowledged)
+
+        val anchors = SleepWakeEngine.computeLiveWakeAnchors(detected, profile, morningBootHours = 2)
+        assertTrue(anchors.isAnchoredToDetectedWake)
+        assertEquals("05:50 AM", anchors.wakeTimeLabel)
+        assertEquals("07:20 AM", anchors.caffeineUnlockLabel)
+        assertEquals("07:50 AM", anchors.morningBootEndLabel)
+    }
+
+    @Test
+    fun appFirewallEngine_enforcesThreeTierDisciplineAndGoldPassAccess() {
+        val nowMs = 1_700_000_000_000L
+        val phoneApp = ManagedAppEntity("com.android.dialer", "Phone", "Utility", AppTier.ESSENTIAL.name)
+        val docsApp = ManagedAppEntity("com.google.android.apps.docs", "Docs", "Work", AppTier.INTENTIONAL.name)
+        val youtubeApp = ManagedAppEntity("com.google.android.youtube", "YouTube", "Vault", AppTier.VAULT.name, 30, 60)
+
+        val baseCtx = AppFirewallContext(
+            activeSessions = emptyList(),
+            isDeepRaidActive = false,
+            isMorningBootActive = false,
+            isCurfewActive = false,
+            isGoldFrozen = false,
+            inGoldDebt = false,
+            nowMs = nowMs
+        )
+
+        // Tier 1 Essential is always open, even during Deep Raid + Curfew + Debt
+        val raidCtx = baseCtx.copy(isDeepRaidActive = true, isCurfewActive = true, isGoldFrozen = true)
+        assertEquals(AppAccessStatus.OPEN, AppFirewallEngine.evaluateAccess(phoneApp, raidCtx).status)
+
+        // Tier 2 Intentional needs purpose normally, hard-blocked during Deep Raid
+        assertEquals(AppAccessStatus.NEEDS_PURPOSE, AppFirewallEngine.evaluateAccess(docsApp, baseCtx).status)
+        assertEquals(AppAccessStatus.HARD_BLOCKED, AppFirewallEngine.evaluateAccess(docsApp, raidCtx).status)
+
+        // Tier 3 Vault is locked by default, unlocks with active Gold Pass, hard-blocked on Ibadah Debt
+        assertEquals(AppAccessStatus.LOCKED_VAULT, AppFirewallEngine.evaluateAccess(youtubeApp, baseCtx).status)
+        val passSession = ActiveAppSessionEntity(
+            id = "pass-1",
+            packageName = youtubeApp.packageName,
+            appName = youtubeApp.appName,
+            kind = "GOLD_PASS",
+            purpose = "Dopamine Vault Pass",
+            startedAtMs = nowMs - 60_000L,
+            expiresAtMs = nowMs + 1_800_000L
+        )
+        assertEquals(
+            AppAccessStatus.PASS_ACTIVE,
+            AppFirewallEngine.evaluateAccess(youtubeApp, baseCtx.copy(activeSessions = listOf(passSession))).status
+        )
+        assertEquals(
+            AppAccessStatus.HARD_BLOCKED,
+            AppFirewallEngine.evaluateAccess(youtubeApp, baseCtx.copy(isGoldFrozen = true, activeSessions = listOf(passSession))).status
+        )
+    }
 }
 
 private class FakeSystemRepository : SystemRepository {
@@ -193,6 +287,10 @@ private class FakeSystemRepository : SystemRepository {
     private val _history = MutableStateFlow<List<SystemHistoryEntity>>(emptyList())
     private val _ibadahMap = MutableStateFlow<Map<String, IbadahEntity>>(emptyMap())
     private val _dailyCoreMap = MutableStateFlow<Map<String, DailyCoreEntity>>(emptyMap())
+    private val _managedApps = MutableStateFlow<List<ManagedAppEntity>>(emptyList())
+    private val _activeAppSessions = MutableStateFlow<List<ActiveAppSessionEntity>>(emptyList())
+    private val _osRuntimeState = MutableStateFlow<OsRuntimeStateEntity?>(null)
+    private val _sleepMap = MutableStateFlow<Map<String, SleepSessionEntity>>(emptyMap())
     private var nextQuestId = 1
     private var nextRewardId = 1
     private var nextHistoryId = 1
@@ -204,6 +302,11 @@ private class FakeSystemRepository : SystemRepository {
     override val penaltyZone: Flow<PenaltyZoneEntity?> = _penaltyZone
     override val biomarkers: Flow<BiomarkerEntity?> = _biomarkers
     override val historyLog: Flow<List<SystemHistoryEntity>> = _history
+    override val managedApps: Flow<List<ManagedAppEntity>> = _managedApps
+    override val activeAppSessions: Flow<List<ActiveAppSessionEntity>> = _activeAppSessions
+    override val osRuntimeState: Flow<OsRuntimeStateEntity?> = _osRuntimeState
+    override val recentSleepSessions: Flow<List<SleepSessionEntity>> =
+        _sleepMap.map { it.values.sortedByDescending { s -> s.date } }
 
     fun ibadahCount(): Int = _ibadahMap.value.size
     fun dailyCoreCount(): Int = _dailyCoreMap.value.size
@@ -293,5 +396,47 @@ private class FakeSystemRepository : SystemRepository {
     override suspend fun insertHistoryEvent(event: SystemHistoryEntity) {
         val withId = if (event.id == 0) event.copy(id = nextHistoryId++) else event
         _history.value = listOf(withId) + _history.value
+    }
+
+    override suspend fun getAllManagedAppsDirect(): List<ManagedAppEntity> = _managedApps.value
+
+    override suspend fun upsertManagedApps(apps: List<ManagedAppEntity>) {
+        val byPkg = _managedApps.value.associateBy { it.packageName }.toMutableMap()
+        apps.forEach { byPkg[it.packageName] = it }
+        _managedApps.value = byPkg.values.sortedBy { it.appName.lowercase() }
+    }
+
+    override suspend fun upsertManagedApp(app: ManagedAppEntity) {
+        upsertManagedApps(listOf(app))
+    }
+
+    override suspend fun getLiveAppSessionsDirect(nowMs: Long): List<ActiveAppSessionEntity> =
+        _activeAppSessions.value.filter { it.expiresAtMs > nowMs }
+
+    override suspend fun insertAppSession(session: ActiveAppSessionEntity) {
+        _activeAppSessions.value = _activeAppSessions.value.filterNot { it.id == session.id } + session
+    }
+
+    override suspend fun deleteAppSession(id: String) {
+        _activeAppSessions.value = _activeAppSessions.value.filterNot { it.id == id }
+    }
+
+    override suspend fun purgeExpiredAppSessions(nowMs: Long) {
+        _activeAppSessions.value = _activeAppSessions.value.filter { it.expiresAtMs > nowMs }
+    }
+
+    override fun getSleepForDateFlow(date: String): Flow<SleepSessionEntity?> =
+        _sleepMap.map { it[date] }
+
+    override suspend fun getSleepForDateDirect(date: String): SleepSessionEntity? = _sleepMap.value[date]
+
+    override suspend fun upsertSleepSession(session: SleepSessionEntity) {
+        _sleepMap.value = _sleepMap.value + (session.date to session)
+    }
+
+    override suspend fun getOsRuntimeStateDirect(): OsRuntimeStateEntity? = _osRuntimeState.value
+
+    override suspend fun upsertOsRuntimeState(state: OsRuntimeStateEntity) {
+        _osRuntimeState.value = state
     }
 }

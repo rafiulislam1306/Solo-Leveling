@@ -9,6 +9,7 @@ interface DeepRaidOverlayProps {
   startedAt: number;
   durationMinutes: number;
   dungeonTitle: string | null;
+  activeFloorTitle?: string | null;
   intFocusMultiplier?: number;
   goldRushActive?: boolean;
   onCompleteRaid: (focusedMinutes: number) => void;
@@ -21,6 +22,7 @@ export function DeepRaidOverlay({
   startedAt,
   durationMinutes,
   dungeonTitle,
+  activeFloorTitle = null,
   intFocusMultiplier = 1,
   goldRushActive = false,
   onCompleteRaid,
@@ -119,8 +121,13 @@ export function DeepRaidOverlay({
           <h2 className="font-display mt-1 text-2xl font-bold text-white">
             {dungeonTitle ? dungeonTitle : 'Deep Focus Isolation'}
           </h2>
+          {activeFloorTitle && (
+            <p className="mt-1.5 rounded-lg border border-[#22D3EE]/25 bg-[#0A1622] px-3 py-1.5 text-xs text-[#CBD5E1]">
+              <span className="font-semibold text-[#67E8F9]">Current Floor:</span> {activeFloorTitle}
+            </p>
+          )}
           {goldRushActive && (
-            <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[#FDE047]">
+            <p className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-[#FDE047]">
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Gold Rush Elixir Active · 2x Focus Gold</span>
             </p>

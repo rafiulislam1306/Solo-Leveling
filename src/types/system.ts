@@ -435,6 +435,30 @@ export interface ActiveStatPerks {
   senFreeDistractionMinutesPerDay: number;
 }
 
+export type SleepQualityTier = 'PEAK' | 'STEADY' | 'LOW';
+
+export type SleepDetectionSource = 'AUTO_INACTIVITY' | 'BASELINE_PREVIEW' | 'ADJUSTED';
+
+export interface DetectedSleepSession {
+  id: string;
+  date: string; // Wake-up local calendar date (YYYY-MM-DD)
+  sleptAtMs: number;
+  wokeAtMs: number;
+  durationHours: number;
+  targetHours: number;
+  quality: SleepQualityTier;
+  source: SleepDetectionSource;
+  curfewHonored: boolean;
+  briefingAcknowledged: boolean;
+}
+
+export interface SleepWakeState {
+  lastActiveAtMs: number;
+  todaySession: DetectedSleepSession | null;
+  recentSessions: DetectedSleepSession[]; // Up to 14 most recent nights
+  autoDetectEnabled: boolean;
+}
+
 export interface PersistedSystemState {
   stats: CharacterStats;
   quests: Quest[];
@@ -461,4 +485,5 @@ export interface PersistedSystemState {
   settings: UserSettings;
   streak: StreakState;
   activeTimers: ActiveTimersState;
+  sleepWake: SleepWakeState;
 }

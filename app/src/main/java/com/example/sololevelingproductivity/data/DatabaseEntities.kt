@@ -144,3 +144,51 @@ data class SystemHistoryEntity(
     val severity: String,
     val message: String
 )
+
+// --- Phase 2: Native System OS Launcher, App Blocker & Lockscreen Sleep/Wake ---
+
+@Entity(tableName = "managed_apps")
+data class ManagedAppEntity(
+    @PrimaryKey val packageName: String,
+    val appName: String,
+    val category: String = "App",
+    val tier: String = "INTENTIONAL", // ESSENTIAL | INTENTIONAL | VAULT
+    val passCostGold: Int = 40,
+    val passDurationMinutes: Int = 30
+)
+
+@Entity(tableName = "active_app_sessions")
+data class ActiveAppSessionEntity(
+    @PrimaryKey val id: String,
+    val packageName: String, // Specific packageName or "ALL_VAULT"
+    val appName: String,
+    val kind: String, // INTENTIONAL | GOLD_PASS | FREE_LEISURE
+    val purpose: String,
+    val startedAtMs: Long,
+    val expiresAtMs: Long
+)
+
+@Entity(tableName = "sleep_sessions")
+data class SleepSessionEntity(
+    @PrimaryKey val date: String, // Wake-up calendar date (YYYY-MM-DD)
+    val sleptAtMs: Long,
+    val wokeAtMs: Long,
+    val durationHours: Double,
+    val targetHours: Int,
+    val quality: String, // PEAK | STEADY | LOW
+    val source: String, // LOCKSCREEN_AUTO | ADJUSTED
+    val curfewHonored: Boolean,
+    val briefingAcknowledged: Boolean = false
+)
+
+@Entity(tableName = "os_runtime_state")
+data class OsRuntimeStateEntity(
+    @PrimaryKey val id: Int = 1,
+    val lastScreenOffMs: Long = 0L,
+    val lastActiveMs: Long = 0L,
+    val deepRaidStartedAtMs: Long = 0L,
+    val deepRaidDurationMinutes: Int = 0,
+    val autoSleepDetectEnabled: Boolean = true,
+    val osFirewallEnabled: Boolean = true
+)
+

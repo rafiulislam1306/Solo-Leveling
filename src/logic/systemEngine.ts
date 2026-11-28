@@ -196,24 +196,51 @@ export function finalizeIbadahDay(
   };
 }
 
+function getIsoWeekKey(date: Date): string {
+  const copy = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = (copy.getDay() + 6) % 7; // Monday = 0, Sunday = 6
+  copy.setDate(copy.getDate() - day + 3);
+  const firstThursday = new Date(copy.getFullYear(), 0, 4);
+  const firstDay = (firstThursday.getDay() + 6) % 7;
+  firstThursday.setDate(firstThursday.getDate() - firstDay + 3);
+  const weekNum =
+    1 + Math.round((copy.getTime() - firstThursday.getTime()) / (7 * 24 * 60 * 60 * 1000));
+  return `${copy.getFullYear()}-W${String(weekNum).padStart(2, '0')}`;
+}
+
+function shouldResetSingleQuest(quest: Quest, todayStr: string, currentWeekKey: string): boolean {
+  if (quest.lastCompletedTimestamp <= 0) return false;
+  const completedDate = new Date(quest.lastCompletedTimestamp);
+  if (quest.cadence === 'WEEKLY') {
+    return getIsoWeekKey(completedDate) !== currentWeekKey;
+  }
+  return getLocalDateString(completedDate) !== todayStr;
+}
+
 export function needsDailyQuestReset(quests: Quest[], nowMs: number): boolean {
-  const todayStr = getLocalDateString(new Date(nowMs));
-  return quests.some((quest) => {
-    if (quest.lastCompletedTimestamp <= 0) return false;
-    const completedStr = getLocalDateString(new Date(quest.lastCompletedTimestamp));
-    return completedStr !== todayStr;
-  });
+  const nowDate = new Date(nowMs);
+  const todayStr = getLocalDateString(nowDate);
+  const currentWeekKey = getIsoWeekKey(nowDate);
+  return quests.some((quest) => shouldResetSingleQuest(quest, todayStr, currentWeekKey));
 }
 
 export function applyDailyQuestReset(quests: Quest[], nowMs: number): Quest[] {
-  if (!needsDailyQuestReset(quests, nowMs)) {
-    return quests;
-  }
-  return quests.map((quest) => ({
-    ...quest,
-    currentValue: 0,
-    isCompleted: false,
-  }));
+  const nowDate = new Date(nowMs);
+  const todayStr = getLocalDateString(nowDate);
+  const currentWeekKey = getIsoWeekKey(nowDate);
+  let changed = false;
+  const next = quests.map((quest) => {
+    if (!shouldResetSingleQuest(quest, todayStr, currentWeekKey)) {
+      return quest;
+    }
+    changed = true;
+    return {
+      ...quest,
+      currentValue: 0,
+      isCompleted: false,
+    };
+  });
+  return changed ? next : quests;
 }
 
 export function awardCustomRewards(
@@ -423,7 +450,7 @@ export function purchaseRewardAction(
     return { stats, rewards, notification: null };
   }
 
-  const clampedDiscount = Math.max(0, Math.min(30, discountPercent));
+  const clampedDiscount = Math.max(0, Math.min(40, discountPercent));
   const effectiveCost = Math.max(1, Math.round(reward.goldCost * (1 - clampedDiscount / 100)));
 
   if (stats.gold < effectiveCost) {

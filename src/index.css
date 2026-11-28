@@ -157,3 +157,44 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.38);
 }
+
+/* Subtle forged corner brackets for primary Hunter's System hero windows */
+.rpg-hero-frame {
+  position: relative;
+}
+
+.rpg-hero-frame::before,
+.rpg-hero-frame::after {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  border-color: rgba(103, 232, 249, 0.45);
+}
+
+.rpg-hero-frame::before {
+  top: 6px;
+  left: 6px;
+  border-top: 1.5px solid rgba(103, 232, 249, 0.45);
+  border-left: 1.5px solid rgba(103, 232, 249, 0.45);
+  border-top-left-radius: 4px;
+}
+
+.rpg-hero-frame::after {
+  bottom: 6px;
+  right: 6px;
+  border-bottom: 1.5px solid rgba(103, 232, 249, 0.45);
+  border-right: 1.5px solid rgba(103, 232, 249, 0.45);
+  border-bottom-right-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -240,9 +240,9 @@ export function computeActiveStatPerks(
 
 export function calculateDiscountedRewardCost(
   baseCost: number,
-  senDiscountPercent: number,
+  discountPercent: number,
 ): number {
   const safeBase = Math.max(1, Math.round(baseCost));
-  const clampedDiscount = Math.max(0, Math.min(30, senDiscountPercent));
+  const clampedDiscount = Math.max(0, Math.min(40, discountPercent));
   return Math.max(1, Math.round(safeBase * (1 - clampedDiscount / 100)));
 }

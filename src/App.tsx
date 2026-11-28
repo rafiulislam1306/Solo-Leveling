@@ -62,10 +62,12 @@ import {
   updateSurvivalSquats,
 } from './logic/penaltyEngine';
 import {
+  calculateDiscountedRewardCost,
   computeActiveStatPerks,
   mergeBlueprintPresets,
 } from './logic/rankAndPerksEngine';
 import {
+  addFloorToDungeon,
   computeUnlockedTitles,
   countMandatoryCoreProgress,
   createDungeonProject,
@@ -84,11 +86,22 @@ import {
   resetToZeroState,
   savePersistedState,
 } from './logic/storage';
+import {
+  adjustSleepWakeSession,
+  buildBaselinePreviewSession,
+  detectAutomaticSleepWake,
+  formatTime12hFromMs,
+} from './logic/sleepWakeEngine';
+import { computeBiologicalSchedule } from './logic/profileEngine';
+import { isExtendedLockoutActive } from './logic/penaltyEngine';
 import { DeepRaidOverlay } from './components/DeepRaidOverlay';
 import { NotificationOverlays } from './components/NotificationOverlays';
 import { OnboardingAwakeningScreen } from './components/OnboardingAwakeningScreen';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ProfileCalibrationDialog } from './components/ProfileCalibrationDialog';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
+import { SystemAwakeningModal } from './components/SystemAwakeningModal';
 import { OsHomeScreen } from './screens/OsHomeScreen';
 import { StatusScreen } from './screens/StatusScreen';
 import { QuestScreen } from './screens/QuestScreen';
@@ -154,6 +167,13 @@ export function App() {
   });
   const [showProfileDialog, setShowProfileDialog] = useState<boolean>(false);
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('GENERAL');
+  const [manualBriefingOpen, setManualBriefingOpen] = useState<boolean>(false);
+
+  const openSettingsAt = (tab: SettingsTab = 'GENERAL') => {
+    setSettingsInitialTab(tab);
+    setShowSettingsModal(true);
+  };
 
   const prayerTimes = useMemo(
     () => getFormattedPrayerTimes(new Date(), persisted.prayerSettings),
@@ -192,6 +212,88 @@ export function App() {
     }, 30000);
     return () => window.clearInterval(id);
   }, [todayStr]);
+
+  // Passive Sleep & Wake Heartbeat + Visibility Return Auto-Detection
+  useEffect(() => {
+    const syncActivityOrWake = () => {
+      const now = new Date();
+      const nowMs = now.getTime();
+      const currentDay = getLocalDateString(now);
+
+      if (document.visibilityState === 'hidden') {
+        setPersisted((prev) => ({
+          ...prev,
+          sleepWake: {
+            ...prev.sleepWake,
+            lastActiveAtMs: nowMs,
+          },
+        }));
+        return;
+      }
+
+      setPersisted((prev) => {
+        const detection = detectAutomaticSleepWake(prev.sleepWake, prev.profile, now);
+        if (!detection.newlyDetectedSession) {
+          // Quietly refresh lastActiveAtMs only if >= 60s elapsed to avoid unnecessary writes
+          if (nowMs - prev.sleepWake.lastActiveAtMs < 60_000) return prev;
+          return {
+            ...prev,
+            sleepWake: {
+              ...prev.sleepWake,
+              lastActiveAtMs: nowMs,
+            },
+          };
+        }
+
+        const s = detection.newlyDetectedSession;
+        const baseRec =
+          prev.dailyCoreByDate[currentDay] ??
+          createDefaultDailyCoreRecord(
+            currentDay,
+            prev.calisthenicsNextDay,
+            prev.stepProgression.currentTargetSteps,
+            nowMs,
+          );
+        const nextCoreRec = {
+          ...baseRec,
+          r2LoggedSleepHours: s.durationHours,
+          r2Completed:
+            baseRec.r2Completed ||
+            (s.curfewHonored && s.durationHours >= Math.max(4, prev.profile.sleepHours - 0.5)),
+        };
+
+        return {
+          ...prev,
+          dailyCoreByDate: {
+            ...prev.dailyCoreByDate,
+            [currentDay]: nextCoreRec,
+          },
+          historyLog: appendHistoryEvent(prev.historyLog, {
+            timestamp: nowMs,
+            date: currentDay,
+            category: 'OS',
+            severity: 'INFO',
+            message: `[SYSTEM AWAKENED: Auto-detected sleep ${formatTime12hFromMs(s.sleptAtMs)} → ${formatTime12hFromMs(s.wokeAtMs)} (${s.durationHours}h · ${s.quality}).]`,
+          }),
+          sleepWake: detection.sleepWake,
+        };
+      });
+    };
+
+    const heartbeatId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncActivityOrWake();
+      }
+    }, 60_000);
+
+    document.addEventListener('visibilitychange', syncActivityOrWake);
+    window.addEventListener('focus', syncActivityOrWake);
+    return () => {
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', syncActivityOrWake);
+      window.removeEventListener('focus', syncActivityOrWake);
+    };
+  }, []);
 
   // Auto-recompute unlocked Hunter Titles whenever key milestones progress
   const totalFocusMinutes = useMemo(
@@ -495,6 +597,43 @@ export function App() {
       ...prev,
       activeAppSessions: prev.activeAppSessions.filter((s) => s.id !== sessionId),
     }));
+  };
+
+  const handleDirectUnlockVaultApp = (app: ManagedApp): boolean => {
+    if (persisted.stats.isGoldFrozen || persisted.stats.gold < 0) return false;
+    const baseCost = app.passCostGold ?? 40;
+    const cost = calculateDiscountedRewardCost(baseCost, effectiveStoreDiscount);
+    if (persisted.stats.gold < cost) return false;
+    const durationMin = app.passDurationMinutes ?? 30;
+    const nowMs = Date.now();
+    emitFeedback('GOLD', 22);
+    setPersisted((prev) => ({
+      ...prev,
+      stats: {
+        ...prev.stats,
+        gold: prev.stats.gold - cost,
+      },
+      activeAppSessions: [
+        ...prev.activeAppSessions.filter((s) => s.appId !== app.id),
+        {
+          id: `vault-${nowMs}`,
+          appId: app.id,
+          appName: app.name,
+          kind: 'GOLD_PASS',
+          purpose: `Direct ${durationMin}m Vault Unlock (-${cost} G)`,
+          startedAt: nowMs,
+          expiresAt: nowMs + durationMin * 60 * 1000,
+        },
+      ],
+      historyLog: appendHistoryEvent(prev.historyLog, {
+        timestamp: nowMs,
+        date: todayStr,
+        category: 'OS',
+        severity: 'INFO',
+        message: `[SYSTEM OS VAULT: Unlocked "${app.name}" for ${durationMin}m (-${cost} G).]`,
+      }),
+    }));
+    return true;
   };
 
   // --- Global Persistent Deep Raid Handlers (Survives Refresh & Tab Changes) ---
@@ -975,6 +1114,14 @@ export function App() {
     pushNotification(result.notification);
   };
 
+  const handleAddDungeonFloor = (dungeonId: string, floorTitle: string) => {
+    emitFeedback('CLICK', 12);
+    setPersisted((prev) => ({
+      ...prev,
+      dungeons: addFloorToDungeon(prev.dungeons, dungeonId, floorTitle, Date.now()),
+    }));
+  };
+
   const handleTogglePinDungeon = (dungeonId: string) => {
     emitFeedback('CLICK', 12);
     setPersisted((prev) => ({
@@ -1353,11 +1500,12 @@ export function App() {
           })}
         </nav>
 
-        {/* Sidebar Footer Settings Trigger */}
-        <div className="border-t border-white/[0.07] p-4">
+        {/* Sidebar Footer Settings & PWA Install */}
+        <div className="flex flex-col gap-2 border-t border-white/[0.07] p-4">
+          <PWAInstallButton variant="full" />
           <button
             type="button"
-            onClick={() => setShowSettingsModal(true)}
+            onClick={() => openSettingsAt('GENERAL')}
             className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#546E88]/35 bg-[#121B26] px-3.5 py-2.5 text-xs font-semibold text-[#CBD5E1] transition-colors hover:border-[#22D3EE]/50 hover:text-white"
           >
             <Settings className="h-3.5 w-3.5 text-[#67E8F9]" aria-hidden="true" />
@@ -1389,7 +1537,8 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
+            <PWAInstallButton variant="compact" />
             <span
               className={`tabular-num text-xs font-bold ${
                 inGoldDebt ? 'text-[#FCA5A5]' : 'text-[#FDE047]'
@@ -1399,7 +1548,7 @@ export function App() {
             </span>
             <button
               type="button"
-              onClick={() => setShowSettingsModal(true)}
+              onClick={() => openSettingsAt('GENERAL')}
               aria-label="Open System Settings"
               className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-[#546E88]/35 bg-[#121B26] text-[#CBD5E1] transition-colors hover:text-white"
             >
@@ -1407,6 +1556,7 @@ export function App() {
             </button>
           </div>
         </header>
+        <OfflineIndicator />
 
         {/* Active Visual Mode Banner (R1 Amber / R3 Grayscale) */}
         {(dailyCoreToday.r1AmberModeActive || dailyCoreToday.r3GrayscaleActive) && (
@@ -1449,13 +1599,26 @@ export function App() {
               dungeons={persisted.dungeons}
               streak={persisted.streak}
               settings={persisted.settings}
+              sleepWake={persisted.sleepWake}
               isDeepRaidActive={persisted.activeTimers.deepRaid !== null}
+              effectiveStoreDiscount={effectiveStoreDiscount}
+              remainingFreeDistractionMinutes={Math.max(
+                0,
+                perks.senFreeDistractionMinutesPerDay -
+                  (dailyCoreToday.freeDistractionMinutesUsed ?? 0),
+              )}
               onTogglePrayer={handleTogglePrayer}
+              onQuickHydrate={(deltaMl) => handleLogHydration(deltaMl)}
+              onQuickVerifyCurfew={handleCompleteShutdownCurfew}
+              onToggleDungeonFloor={handleToggleDungeonFloor}
               onStartDeepRaid={handleStartDeepRaid}
               onStartIntentionalSession={handleStartIntentionalSession}
+              onDirectUnlockVaultApp={handleDirectUnlockVaultApp}
+              onUseFreeDistractionMinutes={handleUseFreeDistractionMinutes}
               onEndAppSession={handleEndAppSession}
               onNavigateTab={setActiveTab}
-              onOpenSettings={() => setShowSettingsModal(true)}
+              onOpenSettings={openSettingsAt}
+              onOpenMorningBriefing={() => setManualBriefingOpen(true)}
             />
           )}
 
@@ -1535,6 +1698,7 @@ export function App() {
               huntersFocusActive={persisted.rpgBuffs.huntersFocusActive}
               onCreateDungeon={handleCreateDungeon}
               onToggleFloor={handleToggleDungeonFloor}
+              onAddFloor={handleAddDungeonFloor}
               onTogglePin={handleTogglePinDungeon}
               onDeleteDungeon={handleDeleteDungeon}
               onStartDungeonRaid={(mins, gate) => handleStartDeepRaid(mins, gate)}
@@ -1600,17 +1764,24 @@ export function App() {
         </nav>
 
         {/* Global Persistent Deep Raid Focus Lock Overlay */}
-        {persisted.activeTimers.deepRaid && (
-          <DeepRaidOverlay
-            startedAt={persisted.activeTimers.deepRaid.startedAt}
-            durationMinutes={persisted.activeTimers.deepRaid.durationMinutes}
-            dungeonTitle={persisted.activeTimers.deepRaid.dungeonTitle}
-            intFocusMultiplier={perks.intFocusMultiplier}
-            goldRushActive={persisted.rpgBuffs.goldRushActive}
-            onCompleteRaid={handleCompleteGlobalDeepRaid}
-            onConfirmBailout={handleBailoutGlobalDeepRaid}
-          />
-        )}
+        {persisted.activeTimers.deepRaid && (() => {
+          const linkedGate = persisted.activeTimers.deepRaid.dungeonId
+            ? persisted.dungeons.find((d) => d.id === persisted.activeTimers.deepRaid?.dungeonId)
+            : null;
+          const nextFloor = linkedGate?.floors.find((f) => !f.completed) ?? null;
+          return (
+            <DeepRaidOverlay
+              startedAt={persisted.activeTimers.deepRaid.startedAt}
+              durationMinutes={persisted.activeTimers.deepRaid.durationMinutes}
+              dungeonTitle={persisted.activeTimers.deepRaid.dungeonTitle}
+              activeFloorTitle={nextFloor ? nextFloor.title : null}
+              intFocusMultiplier={perks.intFocusMultiplier}
+              goldRushActive={persisted.rpgBuffs.goldRushActive}
+              onCompleteRaid={handleCompleteGlobalDeepRaid}
+              onConfirmBailout={handleBailoutGlobalDeepRaid}
+            />
+          );
+        })()}
 
         <NotificationOverlays
           notification={notification}
@@ -1622,7 +1793,15 @@ export function App() {
             hunterName={persisted.profile.hunterName}
             settings={persisted.settings}
             managedApps={persisted.managedApps}
+            autoDetectSleepEnabled={persisted.sleepWake.autoDetectEnabled}
+            initialSection={settingsInitialTab}
             onUpdateSettings={handleUpdateSettings}
+            onToggleAutoDetectSleep={(enabled) =>
+              setPersisted((prev) => ({
+                ...prev,
+                sleepWake: { ...prev.sleepWake, autoDetectEnabled: enabled },
+              }))
+            }
             onOpenCalibrate={() => setShowProfileDialog(true)}
             onUpdateAppTier={handleUpdateAppTier}
             onAddManagedApp={handleAddManagedApp}
@@ -1633,6 +1812,98 @@ export function App() {
             onDismiss={() => setShowSettingsModal(false)}
           />
         )}
+
+        {!showOnboarding &&
+          !persisted.activeTimers.deepRaid &&
+          (() => {
+            const todaySession =
+              persisted.sleepWake.todaySession &&
+              persisted.sleepWake.todaySession.date === todayStr
+                ? persisted.sleepWake.todaySession
+                : null;
+            const shouldAutoShow = Boolean(todaySession && !todaySession.briefingAcknowledged);
+            if (!shouldAutoShow && !manualBriefingOpen) return null;
+
+            const sessionToShow = todaySession ?? buildBaselinePreviewSession(persisted.profile);
+            const activeDungeons = persisted.dungeons.filter((d) => !d.isCleared);
+            const pinnedGate = activeDungeons.find((d) => d.isPinned) ?? activeDungeons[0] ?? null;
+            const bioSchedule = computeBiologicalSchedule(
+              persisted.profile.bedtime,
+              persisted.profile.sleepHours,
+              isExtendedLockoutActive(persisted.penaltyZone),
+            );
+
+            const acknowledgeBriefing = (startRecommendedRaid?: number) => {
+              setManualBriefingOpen(false);
+              setPersisted((prev) => {
+                if (!prev.sleepWake.todaySession) return prev;
+                const updatedSession = {
+                  ...prev.sleepWake.todaySession,
+                  briefingAcknowledged: true,
+                };
+                return {
+                  ...prev,
+                  sleepWake: {
+                    ...prev.sleepWake,
+                    todaySession: updatedSession,
+                    recentSessions: prev.sleepWake.recentSessions.map((s) =>
+                      s.id === updatedSession.id ? updatedSession : s,
+                    ),
+                  },
+                };
+              });
+              emitFeedback('QUEST', 20);
+              if (startRecommendedRaid && pinnedGate) {
+                handleStartDeepRaid(startRecommendedRaid, pinnedGate);
+              }
+            };
+
+            return (
+              <SystemAwakeningModal
+                session={sessionToShow}
+                profile={persisted.profile}
+                ibadahToday={ibadahToday}
+                prayerTimes={prayerTimes}
+                dailyCoreToday={dailyCoreToday}
+                pinnedDungeon={pinnedGate}
+                morningBootHours={bioSchedule.morningBootHours}
+                onAcknowledge={acknowledgeBriefing}
+                onAdjustTimes={(sleptTime24, wokeTime24) => {
+                  setPersisted((prev) => {
+                    const nextSleepWake = adjustSleepWakeSession(
+                      prev.sleepWake,
+                      prev.profile,
+                      sleptTime24,
+                      wokeTime24,
+                    );
+                    const s = nextSleepWake.todaySession;
+                    const baseRec = prev.dailyCoreByDate[todayStr] ?? dailyCoreToday;
+                    const nextCoreRec = s
+                      ? {
+                          ...baseRec,
+                          r2LoggedSleepHours: s.durationHours,
+                          r2Completed:
+                            baseRec.r2Completed ||
+                            (s.curfewHonored &&
+                              s.durationHours >= Math.max(4, prev.profile.sleepHours - 0.5)),
+                        }
+                      : baseRec;
+                    return {
+                      ...prev,
+                      dailyCoreByDate: {
+                        ...prev.dailyCoreByDate,
+                        [todayStr]: nextCoreRec,
+                      },
+                      sleepWake: nextSleepWake,
+                    };
+                  });
+                  emitFeedback('CLICK', 15);
+                }}
+                onQuickHydrate={(deltaMl) => handleLogHydration(deltaMl)}
+                onDismiss={() => acknowledgeBriefing()}
+              />
+            );
+          })()}
 
         {showProfileDialog && (
           <ProfileCalibrationDialog

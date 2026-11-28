@@ -397,6 +397,30 @@ export function createDungeonProject(params: {
   };
 }
 
+export function addFloorToDungeon(
+  dungeons: DungeonProject[],
+  dungeonId: string,
+  floorTitle: string,
+  nowMs: number = Date.now(),
+): DungeonProject[] {
+  const cleanTitle = floorTitle.trim();
+  if (!cleanTitle) return dungeons;
+  return dungeons.map((d) => {
+    if (d.id !== dungeonId || d.isCleared) return d;
+    return {
+      ...d,
+      floors: [
+        ...d.floors,
+        {
+          id: `fl-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+          title: cleanTitle,
+          completed: false,
+        },
+      ],
+    };
+  });
+}
+
 export function toggleDungeonFloorAction(
   stats: CharacterStats,
   dungeons: DungeonProject[],
@@ -772,27 +796,29 @@ export function finalizeDailyCoreWithPolicy(params: {
 
   if (progress.missingIds.length === 0) {
     const nextStreak = updateConsistencyStreak(params.streak, params.todayDateStr, true);
+    const bonusXp = 50;
+    const bonusGold = 25;
+    const bonusReward = awardCustomRewards(params.stats, {
+      xpReward: bonusXp,
+      goldReward: bonusGold,
+      statIncrease: 1,
+      stat: StatType.SEN,
+      questName: `Daily Core Cleared · Day ${nextStreak.currentStreak} Streak`,
+    });
     const nextHistory = appendHistoryEvent(params.historyLog, {
       timestamp: nowMs,
       date: params.todayDateStr,
       category: 'QUEST',
       severity: 'SUCCESS',
-      message: `[DAILY QUEST CLEARED: ${progress.done}/${progress.total} Core Pillars secured on ${params.todayDateStr}. Streak: Day ${nextStreak.currentStreak}.]`,
+      message: `[DAILY QUEST CLEARED: ${progress.done}/${progress.total} Core Pillars secured on ${params.todayDateStr}. Streak: Day ${nextStreak.currentStreak} (+${bonusXp} XP, +${bonusGold} G, +1 SEN).]`,
     });
     return {
-      stats: params.stats,
+      stats: bonusReward.stats,
       dailyCoreByDate: nextByDate,
       penaltyZone: params.penaltyZone,
       historyLog: nextHistory,
       streak: nextStreak,
-      notification: {
-        type: 'QUEST_COMPLETED',
-        questName: `Daily Core Cleared · Day ${nextStreak.currentStreak} Streak`,
-        xp: 0,
-        gold: 0,
-        statType: StatType.SEN,
-        statIncrease: 0,
-      },
+      notification: bonusReward.notification,
     };
   }
 
@@ -810,6 +836,77 @@ export function finalizeDailyCoreWithPolicy(params: {
     historyLog: activated.historyLog,
     streak: updateConsistencyStreak(params.streak, params.todayDateStr, false),
     notification: activated.notification,
+  };
+}
+
+export function evaluatePastDailyCoreDaysWithPolicy(params: {
+  stats: CharacterStats;
+  dailyCoreByDate: Record<string, DailyCoreRecord>;
+  penaltyZone: PenaltyZoneState;
+  historyLog: SystemHistoryEvent[];
+  streak: StreakState;
+  profile: HunterProfile;
+  mandatoryIds: CorePillarId[];
+  todayDateStr: string;
+  nowMs?: number;
+}): {
+  stats: CharacterStats;
+  dailyCoreByDate: Record<string, DailyCoreRecord>;
+  penaltyZone: PenaltyZoneState;
+  historyLog: SystemHistoryEvent[];
+  streak: StreakState;
+  notification: SystemNotification | null;
+} {
+  const nowMs = params.nowMs ?? Date.now();
+  let nextStats = params.stats;
+  let nextPenalty = params.penaltyZone;
+  let nextHistory = params.historyLog;
+  let nextStreak = params.streak;
+  let notification: SystemNotification | null = null;
+  const nextByDate: Record<string, DailyCoreRecord> = { ...params.dailyCoreByDate };
+
+  const pastDates = Object.keys(nextByDate)
+    .filter((d) => d < params.todayDateStr)
+    .sort();
+
+  for (const dateStr of pastDates) {
+    const rec = nextByDate[dateStr];
+    if (!rec || rec.evaluated) continue;
+
+    const progress = countMandatoryCoreProgress(rec, params.profile, params.mandatoryIds);
+    nextByDate[dateStr] = { ...rec, evaluated: true };
+
+    if (progress.missingIds.length === 0) {
+      nextStreak = updateConsistencyStreak(nextStreak, dateStr, true);
+      nextHistory = appendHistoryEvent(nextHistory, {
+        timestamp: nowMs,
+        date: dateStr,
+        category: 'QUEST',
+        severity: 'SUCCESS',
+        message: `[MIDNIGHT ROLLOVER CLEARED: ${progress.done}/${progress.total} Mandatory Core secured on ${dateStr}. Streak: Day ${nextStreak.currentStreak}.]`,
+      });
+    } else {
+      const activated = activatePenaltyZone(nextStats, nextHistory, {
+        sourceDate: dateStr,
+        activeDate: params.todayDateStr,
+        failedCount: progress.missingIds.length,
+        nowMs,
+      });
+      nextStats = activated.stats;
+      nextPenalty = activated.penaltyZone;
+      nextHistory = activated.historyLog;
+      nextStreak = updateConsistencyStreak(nextStreak, dateStr, false);
+      notification = activated.notification;
+    }
+  }
+
+  return {
+    stats: nextStats,
+    dailyCoreByDate: nextByDate,
+    penaltyZone: nextPenalty,
+    historyLog: nextHistory,
+    streak: nextStreak,
+    notification,
   };
 }
 
@@ -857,6 +954,25 @@ export function isCurfewWindowActive(
   return nowMin >= curfewStart || nowMin < wakeMin;
 }
 
+export function isMorningBootWindowActive(
+  bedtime24: string,
+  sleepHours: number,
+  morningBootHours: number,
+  f2Completed: boolean,
+  now: Date = new Date(),
+): boolean {
+  if (f2Completed) return false;
+  const bedtimeMin = parseTimeToMinutes(bedtime24);
+  const wakeMin = (bedtimeMin + Math.round(sleepHours * 60)) % 1440;
+  const bootEnd = (wakeMin + Math.round(morningBootHours * 60)) % 1440;
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  if (wakeMin < bootEnd) {
+    return nowMin >= wakeMin && nowMin < bootEnd;
+  }
+  return nowMin >= wakeMin || nowMin < bootEnd;
+}
+
 export interface AppAccessDecision {
   status: 'OPEN' | 'NEEDS_PURPOSE' | 'PASS_ACTIVE' | 'LOCKED_VAULT' | 'HARD_BLOCKED';
   reason: string;
@@ -884,11 +1000,11 @@ export function evaluateAppAccess(
   }
 
   const liveSession =
-    ctx.activeSessions.find(
-      (s) =>
-        (s.appId === app.id || s.appId === 'ALL_VAULT') &&
-        s.expiresAt > ctx.nowMs,
-    ) ?? null;
+    ctx.activeSessions.find((s) => {
+      if (s.expiresAt <= ctx.nowMs) return false;
+      if (s.appId === app.id) return true;
+      return app.tier === 'VAULT' && s.appId === 'ALL_VAULT';
+    }) ?? null;
 
   if (app.tier === 'INTENTIONAL') {
     if (ctx.isDeepRaidActive) {

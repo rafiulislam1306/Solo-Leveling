@@ -10,6 +10,10 @@ interface SystemRepository {
     val penaltyZone: Flow<PenaltyZoneEntity?>
     val biomarkers: Flow<BiomarkerEntity?>
     val historyLog: Flow<List<SystemHistoryEntity>>
+    val managedApps: Flow<List<ManagedAppEntity>>
+    val activeAppSessions: Flow<List<ActiveAppSessionEntity>>
+    val osRuntimeState: Flow<OsRuntimeStateEntity?>
+    val recentSleepSessions: Flow<List<SleepSessionEntity>>
 
     suspend fun getStatsDirect(): CharacterStatsEntity?
     suspend fun updateStats(stats: CharacterStatsEntity)
@@ -45,6 +49,22 @@ interface SystemRepository {
     suspend fun updateBiomarkers(biomarkers: BiomarkerEntity)
 
     suspend fun insertHistoryEvent(event: SystemHistoryEntity)
+
+    suspend fun getAllManagedAppsDirect(): List<ManagedAppEntity>
+    suspend fun upsertManagedApps(apps: List<ManagedAppEntity>)
+    suspend fun upsertManagedApp(app: ManagedAppEntity)
+
+    suspend fun getLiveAppSessionsDirect(nowMs: Long): List<ActiveAppSessionEntity>
+    suspend fun insertAppSession(session: ActiveAppSessionEntity)
+    suspend fun deleteAppSession(id: String)
+    suspend fun purgeExpiredAppSessions(nowMs: Long)
+
+    fun getSleepForDateFlow(date: String): Flow<SleepSessionEntity?>
+    suspend fun getSleepForDateDirect(date: String): SleepSessionEntity?
+    suspend fun upsertSleepSession(session: SleepSessionEntity)
+
+    suspend fun getOsRuntimeStateDirect(): OsRuntimeStateEntity?
+    suspend fun upsertOsRuntimeState(state: OsRuntimeStateEntity)
 }
 
 class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
@@ -55,6 +75,10 @@ class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
     override val penaltyZone: Flow<PenaltyZoneEntity?> = db.penaltyZoneDao().getPenaltyZoneFlow()
     override val biomarkers: Flow<BiomarkerEntity?> = db.biomarkerDao().getBiomarkerFlow()
     override val historyLog: Flow<List<SystemHistoryEntity>> = db.systemHistoryDao().getHistoryFlow()
+    override val managedApps: Flow<List<ManagedAppEntity>> = db.managedAppDao().getAllManagedAppsFlow()
+    override val activeAppSessions: Flow<List<ActiveAppSessionEntity>> = db.activeAppSessionDao().getActiveSessionsFlow()
+    override val osRuntimeState: Flow<OsRuntimeStateEntity?> = db.osRuntimeStateDao().getRuntimeStateFlow()
+    override val recentSleepSessions: Flow<List<SleepSessionEntity>> = db.sleepSessionDao().getRecentSleepSessionsFlow()
 
     override suspend fun getStatsDirect(): CharacterStatsEntity? = db.characterStatsDao().getStatsDirect()
 
@@ -148,5 +172,48 @@ class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
 
     override suspend fun insertHistoryEvent(event: SystemHistoryEntity) {
         db.systemHistoryDao().insertEvent(event)
+    }
+
+    override suspend fun getAllManagedAppsDirect(): List<ManagedAppEntity> =
+        db.managedAppDao().getAllManagedAppsDirect()
+
+    override suspend fun upsertManagedApps(apps: List<ManagedAppEntity>) {
+        db.managedAppDao().upsertAll(apps)
+    }
+
+    override suspend fun upsertManagedApp(app: ManagedAppEntity) {
+        db.managedAppDao().upsert(app)
+    }
+
+    override suspend fun getLiveAppSessionsDirect(nowMs: Long): List<ActiveAppSessionEntity> =
+        db.activeAppSessionDao().getLiveSessionsDirect(nowMs)
+
+    override suspend fun insertAppSession(session: ActiveAppSessionEntity) {
+        db.activeAppSessionDao().insertSession(session)
+    }
+
+    override suspend fun deleteAppSession(id: String) {
+        db.activeAppSessionDao().deleteSession(id)
+    }
+
+    override suspend fun purgeExpiredAppSessions(nowMs: Long) {
+        db.activeAppSessionDao().purgeExpiredSessions(nowMs)
+    }
+
+    override fun getSleepForDateFlow(date: String): Flow<SleepSessionEntity?> =
+        db.sleepSessionDao().getSleepForDateFlow(date)
+
+    override suspend fun getSleepForDateDirect(date: String): SleepSessionEntity? =
+        db.sleepSessionDao().getSleepForDateDirect(date)
+
+    override suspend fun upsertSleepSession(session: SleepSessionEntity) {
+        db.sleepSessionDao().upsert(session)
+    }
+
+    override suspend fun getOsRuntimeStateDirect(): OsRuntimeStateEntity? =
+        db.osRuntimeStateDao().getRuntimeStateDirect()
+
+    override suspend fun upsertOsRuntimeState(state: OsRuntimeStateEntity) {
+        db.osRuntimeStateDao().upsert(state)
     }
 }

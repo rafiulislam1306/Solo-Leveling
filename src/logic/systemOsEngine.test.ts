@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addFloorToDungeon,
   build28DayConsistencyGrid,
   computeUnlockedTitles,
   countMandatoryCoreProgress,
@@ -11,22 +12,37 @@ import {
   createDungeonProject,
   deployIronWillCharge,
   evaluateAppAccess,
+  evaluatePastDailyCoreDaysWithPolicy,
   finalizeDailyCoreWithPolicy,
   getRemainingSecondsFromTimer,
   isCurfewWindowActive,
+  isMorningBootWindowActive,
   purchaseRpgShopItem,
   toggleDungeonFloorAction,
   updateConsistencyStreak,
 } from './systemOsEngine';
-import { createDefaultStats } from './systemEngine';
+import {
+  applyDailyQuestReset,
+  createDefaultStats,
+  purchaseRewardAction,
+} from './systemEngine';
 import { createDefaultDailyCoreRecord } from './dailyCoreEngine';
 import { createDefaultProfile, computeAdjustedHydrationPlan } from './profileEngine';
 import { activatePenaltyZone, createDefaultPenaltyZone } from './penaltyEngine';
-import { computeActiveStatPerks } from './rankAndPerksEngine';
-import { exportStateToBackupJson, importStateFromBackupJson, createInitialPersistedState } from './storage';
-import { StatType } from '../types/system';
+import {
+  calculateDiscountedRewardCost,
+  computeActiveStatPerks,
+  createDefaultBlueprintRewards,
+} from './rankAndPerksEngine';
+import {
+  exportStateToBackupJson,
+  hydrateAndRolloverState,
+  importStateFromBackupJson,
+  createInitialPersistedState,
+} from './storage';
+import { QuestDifficulty, StatType } from '../types/system';
 
-test('3-Tier App Gatekeeper enforces Essential, Intentional timebox, and Gold-locked Vault rules', () => {
+test('3-Tier App Gatekeeper enforces Essential, Intentional timebox, Morning Boot, and Gold-locked Vault rules', () => {
   const apps = createDefaultManagedApps();
   const phone = apps.find((a) => a.id === 'app-phone')!;
   const whatsapp = apps.find((a) => a.id === 'app-whatsapp')!;
@@ -47,35 +63,45 @@ test('3-Tier App Gatekeeper enforces Essential, Intentional timebox, and Gold-lo
   assert.equal(evaluateAppAccess(whatsapp, baseCtx).status, 'NEEDS_PURPOSE');
   assert.equal(evaluateAppAccess(youtube, baseCtx).status, 'LOCKED_VAULT');
 
-  // With active Gold Pass, Vault unlocks
-  const withPass = evaluateAppAccess(youtube, {
+  // ALL_VAULT pass unlocks Tier 3 Vault apps ONLY, never bypassing Tier 2 Intentional purpose prompt
+  const withAllVaultPass = {
     ...baseCtx,
     activeSessions: [
       {
-        id: 'sess-1',
-        appId: 'app-youtube',
-        appName: 'YouTube',
-        kind: 'GOLD_PASS',
-        purpose: '60m Pass',
+        id: 'sess-all',
+        appId: 'ALL_VAULT',
+        appName: 'Dopamine Vault',
+        kind: 'FREE_LEISURE' as const,
+        purpose: 'SEN Free Pass',
         startedAt: nowMs - 10_000,
         expiresAt: nowMs + 60_000,
       },
     ],
-  });
-  assert.equal(withPass.status, 'PASS_ACTIVE');
+  };
+  assert.equal(evaluateAppAccess(youtube, withAllVaultPass).status, 'PASS_ACTIVE');
+  assert.equal(evaluateAppAccess(whatsapp, withAllVaultPass).status, 'NEEDS_PURPOSE');
 
-  // During Night Curfew or Deep Raid, Vault is hard-blocked even with a pass
+  // During Night Curfew, Morning Boot, or Deep Raid, Vault is hard-blocked even with a pass
   assert.equal(
     evaluateAppAccess(youtube, { ...baseCtx, isCurfewActive: true }).status,
+    'HARD_BLOCKED',
+  );
+  assert.equal(
+    evaluateAppAccess(youtube, { ...baseCtx, isMorningBootActive: true }).status,
     'HARD_BLOCKED',
   );
   assert.equal(
     evaluateAppAccess(whatsapp, { ...baseCtx, isDeepRaidActive: true }).status,
     'HARD_BLOCKED',
   );
+
+  // Morning Boot window: 23:00 bed + 5h sleep = 04:00 wake -> 04:00 to 06:00 boot window
+  assert.equal(isMorningBootWindowActive('23:00', 5, 2, false, new Date(2026, 10, 27, 5, 0)), true);
+  assert.equal(isMorningBootWindowActive('23:00', 5, 2, true, new Date(2026, 10, 27, 5, 0)), false);
+  assert.equal(isMorningBootWindowActive('23:00', 5, 2, false, new Date(2026, 10, 27, 10, 0)), false);
 });
 
-test('Dungeons (Projects) award floor rewards, Boss Clear XP with Hunters Focus +50%, and persist cleared state', () => {
+test('Dungeons (Projects) support adding floors, floor rewards, Boss Clear XP with Hunters Focus +50%, and persist cleared state', () => {
   const stats = { ...createDefaultStats(), gold: 100 };
   const buffs = { ...createDefaultActiveBuffs(), huntersFocusActive: true };
   const gate = createDungeonProject({
@@ -83,19 +109,22 @@ test('Dungeons (Projects) award floor rewards, Boss Clear XP with Hunters Focus 
     description: 'Real freelance project',
     rank: 'C-Rank',
     associatedStat: StatType.INT,
-    floorTitles: ['Build API', 'Deploy App'],
+    floorTitles: ['Build API'],
     deadlineDate: null,
     nowMs: 1000,
   });
 
+  const expanded = addFloorToDungeon([gate], gate.id, 'Deploy App', 1500);
+  assert.equal(expanded[0].floors.length, 2);
+
   // Complete Floor 1
   const r1 = toggleDungeonFloorAction(
     stats,
-    [gate],
+    expanded,
     buffs,
     [],
     gate.id,
-    gate.floors[0].id,
+    expanded[0].floors[0].id,
     '2026-11-27',
     2000,
   );
@@ -110,7 +139,7 @@ test('Dungeons (Projects) award floor rewards, Boss Clear XP with Hunters Focus 
     r1.rpgBuffs,
     r1.historyLog,
     gate.id,
-    gate.floors[1].id,
+    expanded[0].floors[1].id,
     '2026-11-27',
     3000,
   );
@@ -155,10 +184,10 @@ test('RPG Shop purchases Iron Will & deploys it to absorb Penalty Zone and refun
   assert.equal(saved.rpgBuffs.ironWillCharges, 0);
 });
 
-test('Customizable 4-Pillar Core Daily Quest clears streak cleanly without punishing optional bio buffs', () => {
+test('Customizable 4-Pillar Core Daily Quest awards bonus XP/Gold, clears streak cleanly, and rolls over at midnight without false penalties', () => {
   const profile = createDefaultProfile();
   const record = {
-    ...createDefaultDailyCoreRecord('2026-11-27'),
+    ...createDefaultDailyCoreRecord('2026-11-26'),
     p1Completed: true,
     c2Completed: true,
     f1Completed: true,
@@ -177,19 +206,104 @@ test('Customizable 4-Pillar Core Daily Quest clears streak cleanly without punis
 
   const finalized = finalizeDailyCoreWithPolicy({
     stats: createDefaultStats(),
-    dailyCoreByDate: { '2026-11-27': record },
+    dailyCoreByDate: { '2026-11-26': record },
     penaltyZone: createDefaultPenaltyZone(),
     historyLog: [],
     streak: createDefaultStreakState(),
     profile,
     mandatoryIds: ['PHYSICAL', 'HYDRATION', 'FOCUS', 'CURFEW'],
-    todayDateStr: '2026-11-27',
+    todayDateStr: '2026-11-26',
     nowMs: 9000,
   });
 
   assert.equal(finalized.penaltyZone.isActive, false);
   assert.equal(finalized.streak.currentStreak, 1);
-  assert.equal(finalized.streak.bestStreak, 1);
+  assert.equal(finalized.stats.xp, 50);
+  assert.equal(finalized.stats.gold, 25);
+  assert.equal(finalized.stats.sen, 11);
+
+  // Midnight rollover via hydrateAndRolloverState must obey 4-pillar policy & increment streak
+  const initial = createInitialPersistedState(new Date(2026, 10, 26, 22, 0));
+  initial.dailyCoreByDate['2026-11-26'] = record;
+  initial.ibadahByDate['2026-11-26'] = {
+    ...initial.ibadahByDate['2026-11-26'],
+    fajrCompleted: true,
+    dhuhrCompleted: true,
+    asrCompleted: true,
+    maghribCompleted: true,
+    ishaCompleted: true,
+  };
+  const rolled = hydrateAndRolloverState(initial, new Date(2026, 10, 27, 7, 0));
+  assert.equal(rolled.state.penaltyZone.isActive, false);
+  assert.equal(rolled.state.streak.currentStreak, 1);
+  assert.equal(rolled.state.dailyCoreByDate['2026-11-26'].evaluated, true);
+
+  // Missing a mandatory pillar on past day triggers Penalty Zone & resets streak
+  const missedPast = evaluatePastDailyCoreDaysWithPolicy({
+    stats: createDefaultStats(),
+    dailyCoreByDate: { '2026-11-26': createDefaultDailyCoreRecord('2026-11-26') },
+    penaltyZone: createDefaultPenaltyZone(),
+    historyLog: [],
+    streak: { currentStreak: 4, bestStreak: 4, clearedDates: ['2026-11-25'] },
+    profile,
+    mandatoryIds: ['PHYSICAL', 'HYDRATION', 'FOCUS', 'CURFEW'],
+    todayDateStr: '2026-11-27',
+    nowMs: 10_000,
+  });
+  assert.equal(missedPast.penaltyZone.isActive, true);
+  assert.equal(missedPast.streak.currentStreak, 0);
+});
+
+test('Weekly quests persist across days in the same ISO week while Daily quests reset at midnight, and 40% Shadow Cloak discount stacks accurately', () => {
+  const monMs = new Date(2026, 10, 23, 10, 0).getTime(); // Mon Nov 23, 2026
+  const tueMs = new Date(2026, 10, 24, 10, 0).getTime(); // Tue Nov 24, 2026 (same ISO week)
+  const nextMonMs = new Date(2026, 10, 30, 10, 0).getTime(); // Mon Nov 30, 2026 (next ISO week)
+
+  const quests = [
+    {
+      id: 1,
+      name: 'Daily Pushups',
+      difficulty: QuestDifficulty.EASY,
+      isCounter: false,
+      targetValue: 1,
+      currentValue: 1,
+      associatedStat: StatType.STR,
+      isCompleted: true,
+      lastCompletedTimestamp: monMs,
+      cadence: 'DAILY' as const,
+    },
+    {
+      id: 2,
+      name: 'Weekly Deep Clean',
+      difficulty: QuestDifficulty.MEDIUM,
+      isCounter: false,
+      targetValue: 1,
+      currentValue: 1,
+      associatedStat: StatType.VIT,
+      isCompleted: true,
+      lastCompletedTimestamp: monMs,
+      cadence: 'WEEKLY' as const,
+    },
+  ];
+
+  const onTuesday = applyDailyQuestReset(quests, tueMs);
+  assert.equal(onTuesday[0].isCompleted, false); // DAILY reset
+  assert.equal(onTuesday[1].isCompleted, true); // WEEKLY kept in same week
+
+  const onNextMonday = applyDailyQuestReset(quests, nextMonMs);
+  assert.equal(onNextMonday[0].isCompleted, false);
+  assert.equal(onNextMonday[1].isCompleted, false); // WEEKLY reset in new ISO week
+
+  // 40% stacked discount (30% SEN + 10% Shadow Cloak): 50G -> 30G
+  assert.equal(calculateDiscountedRewardCost(50, 40), 30);
+  const bought = purchaseRewardAction(
+    { ...createDefaultStats(), gold: 30 },
+    createDefaultBlueprintRewards(),
+    1,
+    40,
+  );
+  assert.equal(bought.stats.gold, 0);
+  assert.equal(bought.notification?.type, 'REWARD_PURCHASED');
 });
 
 test('Activity/Climate hydration, VIT/AGI perks, Curfew window, Titles, Streak Grid, Timestamp Timers, and JSON Backup work accurately', () => {
