@@ -3,6 +3,7 @@ import {
   IbadahRecord,
   PrayerName,
   Quest,
+  QuestCadence,
   QuestDifficulty,
   Reward,
   RewardScheme,
@@ -208,7 +209,15 @@ function getIsoWeekKey(date: Date): string {
   return `${copy.getFullYear()}-W${String(weekNum).padStart(2, '0')}`;
 }
 
+function getQuestPeriodKey(cadence: QuestCadence | undefined, nowMs: number): string {
+  if (cadence === 'ONCE') return 'ONCE';
+  const nowDate = new Date(nowMs);
+  if (cadence === 'WEEKLY') return getIsoWeekKey(nowDate);
+  return getLocalDateString(nowDate);
+}
+
 function shouldResetSingleQuest(quest: Quest, todayStr: string, currentWeekKey: string): boolean {
+  if (quest.cadence === 'ONCE') return false;
   if (quest.lastCompletedTimestamp <= 0) return false;
   const completedDate = new Date(quest.lastCompletedTimestamp);
   if (quest.cadence === 'WEEKLY') {
@@ -340,6 +349,9 @@ export function completeCheckboxQuest(
     return { stats, quests, notification: null };
   }
 
+  const periodKey = getQuestPeriodKey(targetQuest.cadence, nowMs);
+  const alreadyClaimedThisPeriod = targetQuest.rewardClaimedPeriod === periodKey;
+
   const updatedQuests = quests.map((q) =>
     q.id === questId
       ? {
@@ -347,9 +359,14 @@ export function completeCheckboxQuest(
           currentValue: q.targetValue,
           isCompleted: true,
           lastCompletedTimestamp: nowMs,
+          rewardClaimedPeriod: periodKey,
         }
       : q,
   );
+
+  if (alreadyClaimedThisPeriod) {
+    return { stats, quests: updatedQuests, notification: null };
+  }
 
   const rewardResult = awardQuestRewards(
     stats,
@@ -379,6 +396,8 @@ export function incrementCounterQuest(
 
   const newValue = Math.max(0, Math.min(targetQuest.targetValue, targetQuest.currentValue + delta));
   const isNowCompleted = newValue >= targetQuest.targetValue;
+  const periodKey = getQuestPeriodKey(targetQuest.cadence, nowMs);
+  const alreadyClaimedThisPeriod = targetQuest.rewardClaimedPeriod === periodKey;
 
   const updatedQuests = quests.map((q) =>
     q.id === questId
@@ -387,11 +406,12 @@ export function incrementCounterQuest(
           currentValue: newValue,
           isCompleted: isNowCompleted,
           lastCompletedTimestamp: isNowCompleted ? nowMs : q.lastCompletedTimestamp,
+          rewardClaimedPeriod: isNowCompleted ? periodKey : q.rewardClaimedPeriod,
         }
       : q,
   );
 
-  if (!isNowCompleted) {
+  if (!isNowCompleted || alreadyClaimedThisPeriod) {
     return { stats, quests: updatedQuests, notification: null };
   }
 
@@ -407,6 +427,60 @@ export function incrementCounterQuest(
     quests: updatedQuests,
     notification: rewardResult.notification,
   };
+}
+
+export function reopenQuestAction(quests: Quest[], questId: number): Quest[] {
+  return quests.map((q) =>
+    q.id === questId
+      ? {
+          ...q,
+          isCompleted: false,
+          currentValue: 0,
+        }
+      : q,
+  );
+}
+
+export function editQuestAction(
+  quests: Quest[],
+  questId: number,
+  patch: {
+    name: string;
+    difficulty: QuestDifficulty;
+    isCounter: boolean;
+    targetValue: number;
+    associatedStat: StatType;
+    cadence: QuestCadence;
+    dueDate?: string | null;
+    projectId?: string | null;
+  },
+): Quest[] {
+  const cleanName = patch.name.trim();
+  if (!cleanName) return quests;
+  const safeTarget = patch.isCounter ? Math.max(1, Math.round(patch.targetValue)) : 1;
+
+  return quests.map((q) => {
+    if (q.id !== questId) return q;
+    const clampedCurrent = Math.min(q.currentValue, safeTarget);
+    const stillCompleted = q.isCompleted && clampedCurrent >= safeTarget;
+    return {
+      ...q,
+      name: cleanName,
+      difficulty: patch.difficulty,
+      isCounter: patch.isCounter,
+      targetValue: safeTarget,
+      currentValue: stillCompleted ? safeTarget : clampedCurrent,
+      isCompleted: stillCompleted,
+      associatedStat: patch.associatedStat,
+      cadence: patch.cadence,
+      dueDate: patch.dueDate !== undefined ? patch.dueDate : q.dueDate ?? null,
+      projectId: patch.projectId !== undefined ? patch.projectId : q.projectId ?? null,
+    };
+  });
+}
+
+export function clearCompletedOneTimeQuests(quests: Quest[]): Quest[] {
+  return quests.filter((q) => !(q.cadence === 'ONCE' && q.isCompleted));
 }
 
 export function togglePrayerInRecord(record: IbadahRecord, prayerName: PrayerName): IbadahRecord {

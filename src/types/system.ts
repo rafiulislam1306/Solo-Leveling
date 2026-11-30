@@ -77,6 +77,8 @@ export interface IbadahRecord {
   evaluated?: boolean;
 }
 
+export type QuestCadence = 'ONCE' | 'DAILY' | 'WEEKLY';
+
 export interface Quest {
   id: number;
   name: string;
@@ -87,7 +89,10 @@ export interface Quest {
   associatedStat: StatType;
   isCompleted: boolean;
   lastCompletedTimestamp: number;
-  cadence?: 'DAILY' | 'WEEKLY';
+  cadence?: QuestCadence;
+  dueDate?: string | null;
+  projectId?: string | null;
+  rewardClaimedPeriod?: string | null;
 }
 
 export type StorePresetCode = 'E2-Gaming' | 'E2-Streaming' | 'E2-CheatMeal' | 'E2-Social';
@@ -198,6 +203,8 @@ export interface SpiralLogEntry {
 export interface PrimaryMissionConfig {
   title: string;
   dailyOutreachTarget: number;
+  metricLabel?: string; // e.g. "Client Outreach", "Proposals Sent", "Deep Blocks"
+  metricActionLabel?: string; // e.g. "Sent", "Done"
   wakeTarget24: string; // e.g. "06:00"
   bedCutoff24: string; // e.g. "00:30"
   officeWindowLabel: string; // e.g. "10:00 AM – 6:00 PM"

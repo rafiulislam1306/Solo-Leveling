@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -11,6 +12,7 @@ import {
   Flame,
   Lock,
   Moon,
+  Plus,
   Shield,
   Sliders,
   Sparkles,
@@ -32,6 +34,7 @@ import {
   ManagedApp,
   PenaltyZoneState,
   PrayerName,
+  Quest,
   SleepWakeState,
   SpiralTrigger,
   StreakState,
@@ -63,6 +66,7 @@ import {
   SystemProgressBar,
 } from '../components/SystemComponents';
 import { SettingsTab } from '../components/SettingsModal';
+import { QuickCaptureTab } from '../components/QuickCaptureModal';
 import { AdaptiveCoachCard } from '../components/AdaptiveCoachCard';
 import { computeSleepWindowHours } from '../logic/adaptiveCoachEngine';
 
@@ -76,6 +80,7 @@ interface OsHomeScreenProps {
   managedApps: ManagedApp[];
   activeAppSessions: ActiveAppSession[];
   dungeons: DungeonProject[];
+  quests: Quest[];
   streak: StreakState;
   settings: UserSettings;
   sleepWake: SleepWakeState;
@@ -94,6 +99,11 @@ interface OsHomeScreenProps {
   onNavigateTab: (tab: ActiveTab) => void;
   onOpenSettings: (section?: SettingsTab) => void;
   onOpenMorningBriefing: () => void;
+  onQuickAddTask: (title: string) => void;
+  onToggleQuest: (questId: number) => void;
+  onReopenQuest: (questId: number) => void;
+  onIncrementQuest: (questId: number, delta: number) => void;
+  onOpenQuickCapture: (tab?: QuickCaptureTab, projectId?: string | null) => void;
   coach: AdaptiveCoachState;
   planToday: DailyCoachPlan;
   dailyCoreByDate: Record<string, DailyCoreRecord>;
@@ -121,6 +131,7 @@ export function OsHomeScreen({
   managedApps,
   activeAppSessions,
   dungeons,
+  quests,
   streak,
   settings,
   sleepWake,
@@ -139,6 +150,11 @@ export function OsHomeScreen({
   onNavigateTab,
   onOpenSettings,
   onOpenMorningBriefing,
+  onQuickAddTask,
+  onToggleQuest,
+  onReopenQuest,
+  onIncrementQuest,
+  onOpenQuickCapture,
   coach,
   planToday,
   dailyCoreByDate,
@@ -155,6 +171,7 @@ export function OsHomeScreen({
   const [now, setNow] = useState<Date>(() => new Date());
   const [raidDuration, setRaidDuration] = useState<number>(25);
   const [showVaultApps, setShowVaultApps] = useState<boolean>(false);
+  const [homeTaskDraft, setHomeTaskDraft] = useState<string>('');
 
   // Interactive Launcher Modals
   const [launchedUtilityApp, setLaunchedUtilityApp] = useState<ManagedApp | null>(null);
@@ -496,6 +513,7 @@ export function OsHomeScreen({
           dailyCoreToday={dailyCoreToday}
           dailyCoreByDate={dailyCoreByDate}
           todayStr={todayStr}
+          nextProjectFloorTitle={nextPinnedFloor?.title ?? null}
           onSetEnergyMode={onSetEnergyMode}
           onIncrementOutreach={onIncrementOutreach}
           onUpdateMorningStep={onUpdateMorningStep}
@@ -504,6 +522,7 @@ export function OsHomeScreen({
           onStartPlannedLeisure={onStartPlannedLeisure}
           onStartQuickStrike={(mins) => onStartDeepRaid(mins, pinnedDungeon)}
           onOpenPauseSpiral={onOpenPauseSpiral}
+          onEditMission={() => onOpenQuickCapture('MISSION')}
           onDismissWelcomeBack={onDismissWelcomeBack}
         />
       )}
@@ -603,10 +622,156 @@ export function OsHomeScreen({
         </div>
       )}
 
-      {/* Main 2-Column Launcher Grid: Left (Pinned Mission + Core) · Right (3-Tier Phone Launcher) */}
+      {/* Main 2-Column Launcher Grid: Left (Tasks + Pinned Project + Core) · Right (3-Tier Phone Launcher) */}
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-        {/* Left (5/12): Today's Core + Pinned Dungeon Raid Launchpad */}
+        {/* Left (5/12): Today's Tasks + Pinned Project + Core Discipline */}
         <div className="flex flex-col gap-5 lg:col-span-5">
+          {/* Today's Tasks & Instant Quick Capture */}
+          <SystemCard glowTone="cyan">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#67E8F9]">
+                  Self-Service Capture
+                </p>
+                <h2 className="font-display mt-0.5 text-lg font-bold text-white">
+                  Today&apos;s Tasks
+                </h2>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenQuickCapture('TASK')}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#22D3EE]/35 bg-[#102534] px-2 py-1 text-[11px] font-semibold text-[#67E8F9] hover:border-[#22D3EE]/70 hover:text-white"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>Options</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenQuickCapture('PROJECT')}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/12 bg-[#0C141F] px-2 py-1 text-[11px] font-medium text-[#CBD5E1] hover:border-white/30 hover:text-white"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>Project</span>
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = homeTaskDraft.trim();
+                if (!cleaned) return;
+                onQuickAddTask(cleaned);
+                setHomeTaskDraft('');
+              }}
+              className="mt-3 flex gap-2"
+            >
+              <input
+                type="text"
+                aria-label="Quick add a task from Home"
+                value={homeTaskDraft}
+                onChange={(e) => setHomeTaskDraft(e.target.value)}
+                placeholder="Add a task and press Enter..."
+                className="min-w-0 flex-1 rounded-lg border border-white/12 bg-[#070C13] px-3 py-2 text-xs text-white placeholder:text-[#677B8E] focus:border-[#22D3EE] focus:outline-none"
+              />
+              <SystemButton
+                type="submit"
+                glowTone="cyan"
+                variant="solid"
+                disabled={homeTaskDraft.trim().length === 0}
+                className="min-h-[36px] px-3 py-1.5"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add</span>
+              </SystemButton>
+            </form>
+
+            {quests.length === 0 ? (
+              <p className="mt-3 rounded-lg border border-white/[0.06] bg-[#0A111A] px-3 py-2.5 text-xs text-[#9FB0C2]">
+                No tasks queued yet. Type any to-do above or tap <strong>+ Project</strong> to
+                start a new project anytime.
+              </p>
+            ) : (
+              <ul className="mt-3 divide-y divide-white/[0.06] rounded-lg border border-white/[0.07] bg-[#0A111A] px-3">
+                {[...quests]
+                  .sort((a, b) => Number(a.isCompleted) - Number(b.isCompleted))
+                  .slice(0, 6)
+                  .map((q) => (
+                    <li key={q.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          q.isCompleted
+                            ? onReopenQuest(q.id)
+                            : q.isCounter
+                              ? onIncrementQuest(q.id, 1)
+                              : onToggleQuest(q.id)
+                        }
+                        aria-label={
+                          q.isCompleted
+                            ? `Reopen task ${q.name}`
+                            : q.isCounter
+                              ? `Log +1 on ${q.name}`
+                              : `Complete task ${q.name}`
+                        }
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                      >
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                            q.isCompleted
+                              ? 'border-[#10B981] bg-[#10B981] text-[#04140E]'
+                              : 'border-[#546E88] bg-[#070C13]'
+                          }`}
+                        >
+                          {q.isCompleted && <Check className="h-3 w-3" aria-hidden="true" />}
+                        </span>
+                        <span
+                          className={`truncate ${
+                            q.isCompleted ? 'text-[#677B8E] line-through' : 'font-medium text-[#E6EEF5]'
+                          }`}
+                        >
+                          {q.name}
+                        </span>
+                      </button>
+
+                      {q.isCounter && !q.isCompleted ? (
+                        <button
+                          type="button"
+                          onClick={() => onIncrementQuest(q.id, 1)}
+                          className="tabular-num shrink-0 cursor-pointer rounded border border-[#22D3EE]/40 bg-[#122637] px-2 py-0.5 text-[11px] font-semibold text-[#67E8F9] hover:text-white"
+                        >
+                          {q.currentValue}/{q.targetValue} +1
+                        </button>
+                      ) : (
+                        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-[#677B8E]">
+                          {q.cadence === 'ONCE' ? 'Once' : q.cadence === 'WEEKLY' ? 'Weekly' : 'Daily'}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+              </ul>
+            )}
+
+            <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+              <span className="tabular-num inline-flex items-center gap-1 text-[11px] text-[#9FB0C2]">
+                <CheckSquare className="h-3.5 w-3.5 text-[#22D3EE]" aria-hidden="true" />
+                <span>
+                  {quests.filter((q) => !q.isCompleted).length} open ·{' '}
+                  {quests.filter((q) => q.isCompleted).length} done
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigateTab(ActiveTab.QUESTS)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-semibold text-[#67E8F9] hover:text-white"
+              >
+                <span>Manage All</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </SystemCard>
+
           {/* Today's Core Non-Negotiables Summary */}
           <SystemCard glowTone={coreProgress.done === coreProgress.total ? 'green' : 'cyan'}>
             <div className="flex items-start justify-between gap-3">

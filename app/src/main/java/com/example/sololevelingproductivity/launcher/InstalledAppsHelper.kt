@@ -146,6 +146,19 @@ object InstalledAppsHelper {
         return Settings.canDrawOverlays(context)
     }
 
+    fun hasAccessibilityServiceEnabled(context: Context): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val expectedFull = "${context.packageName}/${SystemFirewallAccessibilityService::class.java.name}"
+        val expectedShort = "${context.packageName}/.launcher.SystemFirewallAccessibilityService"
+        return enabled.split(':').any { entry ->
+            entry.equals(expectedFull, ignoreCase = true) ||
+                entry.equals(expectedShort, ignoreCase = true)
+        }
+    }
+
     fun openHomeLauncherSettings(context: Context) {
         val intent = Intent(Settings.ACTION_HOME_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -165,6 +178,13 @@ object InstalledAppsHelper {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }

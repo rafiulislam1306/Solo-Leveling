@@ -205,6 +205,57 @@ interface OsRuntimeStateDao {
     suspend fun upsert(state: OsRuntimeStateEntity)
 }
 
+@Dao
+interface AdaptiveCoachDao {
+    @Query("SELECT * FROM adaptive_coach_state WHERE id = 1 LIMIT 1")
+    fun getCoachStateFlow(): Flow<AdaptiveCoachEntity?>
+
+    @Query("SELECT * FROM adaptive_coach_state WHERE id = 1 LIMIT 1")
+    suspend fun getCoachStateDirect(): AdaptiveCoachEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(state: AdaptiveCoachEntity)
+}
+
+@Dao
+interface ProjectDao {
+    @Query("SELECT * FROM projects ORDER BY id DESC")
+    fun getAllProjectsFlow(): Flow<List<ProjectEntity>>
+
+    @Query("SELECT * FROM projects ORDER BY id DESC")
+    suspend fun getAllProjectsDirect(): List<ProjectEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProject(project: ProjectEntity): Long
+
+    @Update
+    suspend fun updateProject(project: ProjectEntity)
+
+    @Delete
+    suspend fun deleteProject(project: ProjectEntity)
+}
+
+@Dao
+interface ProjectMilestoneDao {
+    @Query("SELECT * FROM project_milestones ORDER BY sortOrder ASC, id ASC")
+    fun getAllMilestonesFlow(): Flow<List<ProjectMilestoneEntity>>
+
+    @Query("SELECT * FROM project_milestones WHERE projectId = :projectId ORDER BY sortOrder ASC, id ASC")
+    suspend fun getMilestonesForProjectDirect(projectId: Int): List<ProjectMilestoneEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMilestone(milestone: ProjectMilestoneEntity): Long
+
+    @Update
+    suspend fun updateMilestone(milestone: ProjectMilestoneEntity)
+
+    @Delete
+    suspend fun deleteMilestone(milestone: ProjectMilestoneEntity)
+
+    @Query("DELETE FROM project_milestones WHERE projectId = :projectId")
+    suspend fun deleteMilestonesForProject(projectId: Int)
+}
+
 class Converters {
     @TypeConverter
     fun fromDifficulty(value: QuestDifficulty): String = value.name
@@ -233,9 +284,12 @@ class Converters {
         ManagedAppEntity::class,
         ActiveAppSessionEntity::class,
         SleepSessionEntity::class,
-        OsRuntimeStateEntity::class
+        OsRuntimeStateEntity::class,
+        AdaptiveCoachEntity::class,
+        ProjectEntity::class,
+        ProjectMilestoneEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -253,6 +307,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun activeAppSessionDao(): ActiveAppSessionDao
     abstract fun sleepSessionDao(): SleepSessionDao
     abstract fun osRuntimeStateDao(): OsRuntimeStateDao
+    abstract fun adaptiveCoachDao(): AdaptiveCoachDao
+    abstract fun projectDao(): ProjectDao
+    abstract fun projectMilestoneDao(): ProjectMilestoneDao
 
     companion object {
         @Volatile

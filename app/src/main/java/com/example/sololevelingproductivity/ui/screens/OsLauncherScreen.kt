@@ -33,26 +33,35 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextDecoration
 import com.example.sololevelingproductivity.config.SystemConfig
 import com.example.sololevelingproductivity.data.ActiveAppSessionEntity
+import com.example.sololevelingproductivity.data.AdaptiveCoachEntity
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
 import com.example.sololevelingproductivity.data.DailyCoreEntity
 import com.example.sololevelingproductivity.data.HunterProfileEntity
 import com.example.sololevelingproductivity.data.IbadahEntity
 import com.example.sololevelingproductivity.data.ManagedAppEntity
 import com.example.sololevelingproductivity.data.OsRuntimeStateEntity
+import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.SleepSessionEntity
 import com.example.sololevelingproductivity.launcher.AppAccessStatus
 import com.example.sololevelingproductivity.launcher.AppFirewallContext
 import com.example.sololevelingproductivity.launcher.AppFirewallEngine
 import com.example.sololevelingproductivity.launcher.AppTier
+import com.example.sololevelingproductivity.launcher.DailyScreenTimeSummary
 import com.example.sololevelingproductivity.launcher.InstalledAppsHelper
+import com.example.sololevelingproductivity.launcher.ScreenTimeUsageHelper
 import com.example.sololevelingproductivity.launcher.SleepWakeEngine
 import com.example.sololevelingproductivity.launcher.SystemOsMonitorService
 import com.example.sololevelingproductivity.logic.ActiveStatPerks
+import com.example.sololevelingproductivity.logic.AdaptiveCoachEngine
 import com.example.sololevelingproductivity.logic.BiologicalSchedule
+import com.example.sololevelingproductivity.logic.CoachRecommendation
+import com.example.sololevelingproductivity.logic.EnergyLevel
 import com.example.sololevelingproductivity.logic.HydrationPlan
 import com.example.sololevelingproductivity.logic.RankAndPerksEngine
+import com.example.sololevelingproductivity.logic.SystemMode
 import com.example.sololevelingproductivity.theme.BorderGray
 import com.example.sololevelingproductivity.theme.SystemCyan
 import com.example.sololevelingproductivity.theme.SystemGold
@@ -60,11 +69,14 @@ import com.example.sololevelingproductivity.theme.SystemGreen
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
+import com.example.sololevelingproductivity.ui.components.QuickCaptureTab
 import com.example.sololevelingproductivity.ui.components.SystemButton
 import com.example.sololevelingproductivity.ui.components.SystemCard
 import com.example.sololevelingproductivity.ui.components.SystemDialog
 import com.example.sololevelingproductivity.ui.components.SystemDivider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,6 +95,10 @@ fun OsLauncherScreen(
     activeSessions: List<ActiveAppSessionEntity>,
     sleepToday: SleepSessionEntity?,
     osRuntime: OsRuntimeStateEntity,
+    adaptiveCoach: AdaptiveCoachEntity,
+    coachRecommendation: CoachRecommendation,
+    nextProjectStep: String?,
+    quests: List<QuestEntity>,
     onTogglePrayer: (String) -> Unit,
     onQuickHydrate: (Int) -> Unit,
     onStartDeepRaidLock: (Int) -> Unit,
@@ -94,7 +110,18 @@ fun OsLauncherScreen(
     onRescanInstalledApps: () -> Unit,
     onToggleAutoSleep: (Boolean) -> Unit,
     onToggleOsFirewall: (Boolean) -> Unit,
+    onToggleShortFormShield: (Boolean) -> Unit,
     onOpenMorningBriefing: () -> Unit,
+    onOpenQuickAdd: (QuickCaptureTab) -> Unit,
+    onSetEnergyLevel: (EnergyLevel) -> Unit,
+    onToggleOverwhelmed: () -> Unit,
+    onTogglePlannedLeisure: () -> Unit,
+    onIncrementPrimaryCounter: (Int) -> Unit,
+    onSaveTomorrowFirstStep: (String) -> Unit,
+    onToggleNonNegotiable: (String) -> Unit,
+    onQuickAddTask: (String) -> Unit,
+    onToggleQuest: (QuestEntity) -> Unit,
+    onOpenProjects: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -103,6 +130,12 @@ fun OsLauncherScreen(
     var showTierManager by remember { mutableStateOf(false) }
     var showOsSetup by remember { mutableStateOf(false) }
     var selectedRaidMinutes by remember { mutableIntStateOf(25) }
+    var quickTaskText by remember { mutableStateOf("") }
+    var editingStep by remember { mutableStateOf(false) }
+    var stepDraft by remember(adaptiveCoach.tomorrowFirstStep) {
+        mutableStateOf(adaptiveCoach.tomorrowFirstStep)
+    }
+    var screenTimeSummary by remember { mutableStateOf(DailyScreenTimeSummary()) }
 
     // Interactive Launcher Dialog States
     var intentionalTarget by remember { mutableStateOf<ManagedAppEntity?>(null) }
@@ -110,17 +143,25 @@ fun OsLauncherScreen(
     var purposeMinutes by remember { mutableIntStateOf(15) }
     var vaultGateTarget by remember { mutableStateOf<Pair<ManagedAppEntity, Pair<String, Boolean>>?>(null) }
 
-    // Live OS Permission Checks (re-evaluated on tick)
+    // Live OS Permission Checks & UsageStatsManager Telemetry (re-evaluated on tick)
     var isDefaultHome by remember { mutableStateOf(InstalledAppsHelper.isDefaultLauncher(context)) }
+    var hasAccessibilityAccess by remember {
+        mutableStateOf(InstalledAppsHelper.hasAccessibilityServiceEnabled(context))
+    }
     var hasUsageAccess by remember { mutableStateOf(InstalledAppsHelper.hasUsageStatsPermission(context)) }
     var hasOverlayAccess by remember { mutableStateOf(InstalledAppsHelper.hasOverlayPermission(context)) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(managedApps.size) {
         while (true) {
-            nowMs = System.currentTimeMillis()
+            val currentNow = System.currentTimeMillis()
+            nowMs = currentNow
             isDefaultHome = InstalledAppsHelper.isDefaultLauncher(context)
+            hasAccessibilityAccess = InstalledAppsHelper.hasAccessibilityServiceEnabled(context)
             hasUsageAccess = InstalledAppsHelper.hasUsageStatsPermission(context)
             hasOverlayAccess = InstalledAppsHelper.hasOverlayPermission(context)
+            screenTimeSummary = withContext(Dispatchers.IO) {
+                ScreenTimeUsageHelper.queryTodaySummary(context, managedApps, currentNow)
+            }
             delay(5000L)
         }
     }
@@ -181,7 +222,9 @@ fun OsLauncherScreen(
         next to (prayerTimes[next] ?: "--:--")
     }
 
-    val allPermissionsReady = isDefaultHome && hasUsageAccess && hasOverlayAccess
+    val allPermissionsReady = isDefaultHome && hasAccessibilityAccess && hasUsageAccess && hasOverlayAccess
+    val currentEnergy = AdaptiveCoachEngine.parseEnergy(adaptiveCoach.energyLevel)
+    val currentMode = AdaptiveCoachEngine.parseMode(adaptiveCoach.systemMode)
 
     val handleAppTap = { app: ManagedAppEntity ->
         val decision = AppFirewallEngine.evaluateAccess(
@@ -334,6 +377,414 @@ fun OsLauncherScreen(
             }
         }
 
+        // 1B. Self-Service Quick Add Bar (Zero AI Studio Needed)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SystemButton(
+                text = "+ QUICK ADD TASK / PROJECT",
+                onClick = { onOpenQuickAdd(QuickCaptureTab.TASK) },
+                glowColor = SystemCyan,
+                modifier = Modifier.weight(1.4f)
+            )
+            SystemButton(
+                text = "EDIT MISSION",
+                onClick = { onOpenQuickAdd(QuickCaptureTab.MISSION) },
+                glowColor = SystemGold,
+                modifier = Modifier.weight(0.9f)
+            )
+        }
+
+        // 1C. Adaptive Coach Command Card (Primary Mission + Energy + 2-Min Start + Non-Negotiables)
+        val coachAccent = when {
+            adaptiveCoach.overwhelmedModeActive -> SystemGold
+            currentMode == SystemMode.ADAPTIVE_COACH -> SystemGreen
+            else -> SystemRed
+        }
+        SystemCard(glowColor = coachAccent, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${currentMode.label.uppercase(Locale.US)} · ${coachRecommendation.headline}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = coachAccent,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = adaptiveCoach.primaryMissionTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Wake ${adaptiveCoach.wakeTargetLabel} · Shift ${adaptiveCoach.jobWindowLabel} · Cutoff ${adaptiveCoach.cutoffTargetLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextGray
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = coachRecommendation.nextAction,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextWhite
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Primary Daily Counter (e.g., Outreach Sent 0 / 5)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0A111A), RoundedCornerShape(8.dp))
+                    .border(0.5.dp, SystemGold.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = adaptiveCoach.primaryCounterLabel.uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SystemGold
+                    )
+                    Text(
+                        text = "${adaptiveCoach.primaryCounterToday} / ${adaptiveCoach.primaryCounterTarget} today",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SystemButton(
+                        text = "-1",
+                        onClick = { onIncrementPrimaryCounter(-1) },
+                        glowColor = BorderGray
+                    )
+                    SystemButton(
+                        text = "+1",
+                        onClick = { onIncrementPrimaryCounter(1) },
+                        glowColor = SystemGold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Energy Check-In Row
+            Text(
+                text = "ENERGY CHECK-IN:",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextGray
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                EnergyLevel.entries.forEach { level ->
+                    val selected = currentEnergy == level && !adaptiveCoach.overwhelmedModeActive
+                    SystemButton(
+                        text = "${level.label.uppercase(Locale.US)} (${level.recommendedMinutes}M)",
+                        onClick = { onSetEnergyLevel(level) },
+                        glowColor = if (selected) SystemCyan else BorderGray,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 2-Min Quick Start & Overwhelmed Rescue Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SystemButton(
+                    text = "2-MIN QUICK START",
+                    onClick = {
+                        SystemOsMonitorService.start(context)
+                        onStartDeepRaidLock(5)
+                    },
+                    enabled = !isDeepRaidActive,
+                    glowColor = SystemGreen,
+                    modifier = Modifier.weight(1.1f)
+                )
+                SystemButton(
+                    text = if (adaptiveCoach.overwhelmedModeActive) "EXIT RESCUE" else "OVERWHELMED?",
+                    onClick = onToggleOverwhelmed,
+                    glowColor = if (adaptiveCoach.overwhelmedModeActive) SystemGold else BorderGray,
+                    modifier = Modifier.weight(0.9f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            SystemDivider(glowColor = BorderGray)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Tomorrow's First 6 AM Step (2-Minute Night Plan)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "FIRST ${adaptiveCoach.wakeTargetLabel} STEP:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SystemCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!nextProjectStep.isNullOrBlank()) {
+                        Text(
+                            text = "USE PROJECT STEP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SystemGold,
+                            modifier = Modifier.clickable { onSaveTomorrowFirstStep(nextProjectStep) }
+                        )
+                    }
+                    Text(
+                        text = if (editingStep) "CANCEL" else "EDIT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SystemCyan,
+                        modifier = Modifier.clickable { editingStep = !editingStep }
+                    )
+                }
+            }
+            if (editingStep) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = stepDraft,
+                    onValueChange = { stepDraft = it },
+                    label = { Text("Exact first morning step") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SystemCyan,
+                        unfocusedBorderColor = BorderGray,
+                        focusedLabelColor = SystemCyan,
+                        unfocusedLabelColor = TextGray,
+                        focusedTextColor = TextWhite,
+                        unfocusedTextColor = TextWhite
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                SystemButton(
+                    text = "LOCK FIRST STEP",
+                    enabled = stepDraft.isNotBlank(),
+                    onClick = {
+                        onSaveTomorrowFirstStep(stepDraft.trim())
+                        editingStep = false
+                    },
+                    glowColor = SystemCyan,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = adaptiveCoach.tomorrowFirstStep,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextWhite
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 3 Daily Non-Negotiables + Guilt-Free Planned Leisure
+            Text(
+                text = "DAILY NON-NEGOTIABLES (3 TAPS):",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextGray
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SystemButton(
+                    text = if (adaptiveCoach.nonNegWakeDone) "WAKE ✓" else "WAKE",
+                    onClick = { onToggleNonNegotiable("WAKE") },
+                    glowColor = if (adaptiveCoach.nonNegWakeDone) SystemGreen else BorderGray,
+                    modifier = Modifier.weight(1f)
+                )
+                SystemButton(
+                    text = if (adaptiveCoach.nonNegCutoffDone) "CUTOFF ✓" else "CUTOFF",
+                    onClick = { onToggleNonNegotiable("CUTOFF") },
+                    glowColor = if (adaptiveCoach.nonNegCutoffDone) SystemGreen else BorderGray,
+                    modifier = Modifier.weight(1f)
+                )
+                SystemButton(
+                    text = if (adaptiveCoach.nonNegFocusDone) "FOCUS ✓" else "FOCUS",
+                    onClick = { onToggleNonNegotiable("FOCUS") },
+                    glowColor = if (adaptiveCoach.nonNegFocusDone) SystemGreen else BorderGray,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SystemButton(
+                    text = if (adaptiveCoach.plannedLeisureActive) "PLANNED LEISURE: ON" else "PLANNED LEISURE",
+                    onClick = onTogglePlannedLeisure,
+                    glowColor = if (adaptiveCoach.plannedLeisureActive) SystemGold else BorderGray,
+                    modifier = Modifier.weight(1f)
+                )
+                SystemButton(
+                    text = "PROJECTS",
+                    onClick = onOpenProjects,
+                    glowColor = SystemCyan,
+                    modifier = Modifier.weight(0.75f)
+                )
+            }
+        }
+
+        // 1D. Today's Tasks Quick Card (Self-Service Capture + Tap to Complete / Undo)
+        SystemCard(glowColor = SystemCyan, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "TODAY'S TASKS (${quests.count { it.isCompleted }} / ${quests.size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = SystemCyan,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = quickTaskText,
+                    onValueChange = { quickTaskText = it },
+                    label = { Text("Quick add a task for today...") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SystemCyan,
+                        unfocusedBorderColor = BorderGray,
+                        focusedLabelColor = SystemCyan,
+                        unfocusedLabelColor = TextGray,
+                        focusedTextColor = TextWhite,
+                        unfocusedTextColor = TextWhite
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                SystemButton(
+                    text = "+ ADD",
+                    enabled = quickTaskText.isNotBlank(),
+                    onClick = {
+                        onQuickAddTask(quickTaskText.trim())
+                        quickTaskText = ""
+                    },
+                    glowColor = SystemCyan
+                )
+            }
+            if (quests.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quests.take(5).forEach { q ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF0A111A), RoundedCornerShape(8.dp))
+                                .border(
+                                    0.5.dp,
+                                    if (q.isCompleted) SystemGreen.copy(alpha = 0.5f) else BorderGray,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onToggleQuest(q) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = q.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (q.isCompleted) TextGray else TextWhite,
+                                textDecoration = if (q.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (q.isCompleted) "UNDO" else "DONE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (q.isCompleted) TextGray else SystemGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1E. Real Android UsageStatsManager Screen Time Card
+        SystemCard(
+            glowColor = if (screenTimeSummary.vaultMinutes >= 45) SystemRed else SystemCyan,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "LIVE ANDROID SCREEN TIME (USAGESTATS)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SystemCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (screenTimeSummary.permissionGranted) {
+                        Text(
+                            text = "Today: ${ScreenTimeUsageHelper.formatDuration(screenTimeSummary.totalMinutes)} · Vault: ${ScreenTimeUsageHelper.formatDuration(screenTimeSummary.vaultMinutes)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Text(
+                            text = "Grant Usage Access below to track real app screen time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextGray
+                        )
+                    }
+                }
+            }
+            if (screenTimeSummary.permissionGranted && screenTimeSummary.topApps.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    screenTimeSummary.topApps.take(4).forEach { entry ->
+                        val tierColor = when (entry.tier) {
+                            AppTier.ESSENTIAL -> SystemGreen
+                            AppTier.INTENTIONAL -> SystemCyan
+                            AppTier.VAULT -> SystemGold
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = entry.appName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextWhite
+                            )
+                            Text(
+                                text = "${ScreenTimeUsageHelper.formatDuration(entry.minutes)} · ${entry.tier.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tierColor,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. Native Android OS Permissions & Guard Service Setup (auto-shown until granted)
         if (!allPermissionsReady || showOsSetup) {
             SystemCard(
@@ -341,14 +792,14 @@ fun OsLauncherScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "ANDROID SYSTEM OS PERMISSIONS",
+                    text = "ANDROID NATIVE OS PERMISSIONS (4/4)",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (allPermissionsReady) SystemGreen else SystemGold,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Grant these three Android permissions so Hunter's System replaces your home screen, auto-detects lockscreen sleep/wake, and blocks Vault apps system-wide.",
+                    text = "Grant these native Android permissions so Hunter's System runs as your Home Launcher, blocks apps at 0ms + exits Reels/Shorts via AccessibilityService, tracks real screen time via UsageStatsManager, and auto-detects sleep.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextGray
                 )
@@ -362,14 +813,21 @@ fun OsLauncherScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 PermissionRow(
-                    title = "2. Usage Access (App Blocker)",
+                    title = "2. Accessibility (0ms Firewall & Reels Shield)",
+                    granted = hasAccessibilityAccess,
+                    actionText = "ENABLE",
+                    onClick = { InstalledAppsHelper.openAccessibilitySettings(context) }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                PermissionRow(
+                    title = "3. Usage Access (Screen Time & Fallback Guard)",
                     granted = hasUsageAccess,
                     actionText = "GRANT",
                     onClick = { InstalledAppsHelper.openUsageAccessSettings(context) }
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 PermissionRow(
-                    title = "3. Lock Shield Overlay",
+                    title = "4. Lock Shield Overlay",
                     granted = hasOverlayAccess,
                     actionText = "GRANT",
                     onClick = { InstalledAppsHelper.openOverlaySettings(context) }
@@ -378,7 +836,7 @@ fun OsLauncherScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     SystemButton(
                         text = if (osRuntime.osFirewallEnabled) "FIREWALL: ON" else "FIREWALL: OFF",
@@ -391,22 +849,33 @@ fun OsLauncherScreen(
                         modifier = Modifier.weight(1f)
                     )
                     SystemButton(
+                        text = if (osRuntime.shortFormShieldEnabled) "REELS: BLOCKED" else "REELS: OFF",
+                        onClick = { onToggleShortFormShield(!osRuntime.shortFormShieldEnabled) },
+                        glowColor = if (osRuntime.shortFormShieldEnabled) SystemGold else BorderGray,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SystemButton(
                         text = if (osRuntime.autoSleepDetectEnabled) "SLEEP: AUTO" else "SLEEP: OFF",
                         onClick = { onToggleAutoSleep(!osRuntime.autoSleepDetectEnabled) },
                         glowColor = if (osRuntime.autoSleepDetectEnabled) SystemCyan else BorderGray,
                         modifier = Modifier.weight(1f)
                     )
+                    SystemButton(
+                        text = "REFRESH APPS",
+                        onClick = {
+                            SystemOsMonitorService.start(context)
+                            onRescanInstalledApps()
+                        },
+                        glowColor = SystemCyan,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                SystemButton(
-                    text = "START / REFRESH OS GUARD SERVICE",
-                    onClick = {
-                        SystemOsMonitorService.start(context)
-                        onRescanInstalledApps()
-                    },
-                    glowColor = SystemCyan,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
 

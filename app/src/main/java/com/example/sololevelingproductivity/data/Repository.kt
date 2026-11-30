@@ -14,6 +14,9 @@ interface SystemRepository {
     val activeAppSessions: Flow<List<ActiveAppSessionEntity>>
     val osRuntimeState: Flow<OsRuntimeStateEntity?>
     val recentSleepSessions: Flow<List<SleepSessionEntity>>
+    val adaptiveCoach: Flow<AdaptiveCoachEntity?>
+    val projects: Flow<List<ProjectEntity>>
+    val projectMilestones: Flow<List<ProjectMilestoneEntity>>
 
     suspend fun getStatsDirect(): CharacterStatsEntity?
     suspend fun updateStats(stats: CharacterStatsEntity)
@@ -65,6 +68,20 @@ interface SystemRepository {
 
     suspend fun getOsRuntimeStateDirect(): OsRuntimeStateEntity?
     suspend fun upsertOsRuntimeState(state: OsRuntimeStateEntity)
+
+    suspend fun getAdaptiveCoachDirect(): AdaptiveCoachEntity?
+    suspend fun upsertAdaptiveCoach(state: AdaptiveCoachEntity)
+
+    suspend fun getAllProjectsDirect(): List<ProjectEntity>
+    suspend fun insertProject(project: ProjectEntity): Long
+    suspend fun updateProject(project: ProjectEntity)
+    suspend fun deleteProject(project: ProjectEntity)
+
+    suspend fun getMilestonesForProjectDirect(projectId: Int): List<ProjectMilestoneEntity>
+    suspend fun insertMilestone(milestone: ProjectMilestoneEntity): Long
+    suspend fun updateMilestone(milestone: ProjectMilestoneEntity)
+    suspend fun deleteMilestone(milestone: ProjectMilestoneEntity)
+    suspend fun deleteMilestonesForProject(projectId: Int)
 }
 
 class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
@@ -79,6 +96,9 @@ class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
     override val activeAppSessions: Flow<List<ActiveAppSessionEntity>> = db.activeAppSessionDao().getActiveSessionsFlow()
     override val osRuntimeState: Flow<OsRuntimeStateEntity?> = db.osRuntimeStateDao().getRuntimeStateFlow()
     override val recentSleepSessions: Flow<List<SleepSessionEntity>> = db.sleepSessionDao().getRecentSleepSessionsFlow()
+    override val adaptiveCoach: Flow<AdaptiveCoachEntity?> = db.adaptiveCoachDao().getCoachStateFlow()
+    override val projects: Flow<List<ProjectEntity>> = db.projectDao().getAllProjectsFlow()
+    override val projectMilestones: Flow<List<ProjectMilestoneEntity>> = db.projectMilestoneDao().getAllMilestonesFlow()
 
     override suspend fun getStatsDirect(): CharacterStatsEntity? = db.characterStatsDao().getStatsDirect()
 
@@ -215,5 +235,44 @@ class RoomSystemRepository(private val db: AppDatabase) : SystemRepository {
 
     override suspend fun upsertOsRuntimeState(state: OsRuntimeStateEntity) {
         db.osRuntimeStateDao().upsert(state)
+    }
+
+    override suspend fun getAdaptiveCoachDirect(): AdaptiveCoachEntity? =
+        db.adaptiveCoachDao().getCoachStateDirect()
+
+    override suspend fun upsertAdaptiveCoach(state: AdaptiveCoachEntity) {
+        db.adaptiveCoachDao().upsert(state)
+    }
+
+    override suspend fun getAllProjectsDirect(): List<ProjectEntity> =
+        db.projectDao().getAllProjectsDirect()
+
+    override suspend fun insertProject(project: ProjectEntity): Long =
+        db.projectDao().insertProject(project)
+
+    override suspend fun updateProject(project: ProjectEntity) {
+        db.projectDao().updateProject(project)
+    }
+
+    override suspend fun deleteProject(project: ProjectEntity) {
+        db.projectDao().deleteProject(project)
+    }
+
+    override suspend fun getMilestonesForProjectDirect(projectId: Int): List<ProjectMilestoneEntity> =
+        db.projectMilestoneDao().getMilestonesForProjectDirect(projectId)
+
+    override suspend fun insertMilestone(milestone: ProjectMilestoneEntity): Long =
+        db.projectMilestoneDao().insertMilestone(milestone)
+
+    override suspend fun updateMilestone(milestone: ProjectMilestoneEntity) {
+        db.projectMilestoneDao().updateMilestone(milestone)
+    }
+
+    override suspend fun deleteMilestone(milestone: ProjectMilestoneEntity) {
+        db.projectMilestoneDao().deleteMilestone(milestone)
+    }
+
+    override suspend fun deleteMilestonesForProject(projectId: Int) {
+        db.projectMilestoneDao().deleteMilestonesForProject(projectId)
     }
 }

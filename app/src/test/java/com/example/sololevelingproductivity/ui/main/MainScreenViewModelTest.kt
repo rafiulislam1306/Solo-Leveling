@@ -1,7 +1,10 @@
 package com.example.sololevelingproductivity.ui.main
 
+import com.example.sololevelingproductivity.config.QuestDifficulty
+import com.example.sololevelingproductivity.config.StatType
 import com.example.sololevelingproductivity.config.SystemConfig
 import com.example.sololevelingproductivity.data.ActiveAppSessionEntity
+import com.example.sololevelingproductivity.data.AdaptiveCoachEntity
 import com.example.sololevelingproductivity.data.BiomarkerEntity
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
 import com.example.sololevelingproductivity.data.DailyCoreEntity
@@ -10,6 +13,8 @@ import com.example.sololevelingproductivity.data.IbadahEntity
 import com.example.sololevelingproductivity.data.ManagedAppEntity
 import com.example.sololevelingproductivity.data.OsRuntimeStateEntity
 import com.example.sololevelingproductivity.data.PenaltyZoneEntity
+import com.example.sololevelingproductivity.data.ProjectEntity
+import com.example.sololevelingproductivity.data.ProjectMilestoneEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.RewardEntity
 import com.example.sololevelingproductivity.data.SleepSessionEntity
@@ -19,13 +24,18 @@ import com.example.sololevelingproductivity.launcher.AppAccessStatus
 import com.example.sololevelingproductivity.launcher.AppFirewallContext
 import com.example.sololevelingproductivity.launcher.AppFirewallEngine
 import com.example.sololevelingproductivity.launcher.AppTier
+import com.example.sololevelingproductivity.launcher.ShortFormBlockerEngine
 import com.example.sololevelingproductivity.launcher.SleepQualityTier
 import com.example.sololevelingproductivity.launcher.SleepWakeEngine
+import com.example.sololevelingproductivity.logic.AdaptiveCoachEngine
 import com.example.sololevelingproductivity.logic.DailyCoreEngine
+import com.example.sololevelingproductivity.logic.EnergyLevel
 import com.example.sololevelingproductivity.logic.PenaltyEngine
 import com.example.sololevelingproductivity.logic.ProfileEngine
+import com.example.sololevelingproductivity.logic.QuestRecurrence
 import com.example.sololevelingproductivity.logic.RankAndPerksEngine
 import com.example.sololevelingproductivity.logic.SurvivalOption
+import com.example.sololevelingproductivity.logic.SystemMode
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -275,6 +285,141 @@ class MainScreenViewModelTest {
             AppFirewallEngine.evaluateAccess(youtubeApp, baseCtx.copy(isGoldFrozen = true, activeSessions = listOf(passSession))).status
         )
     }
+
+    @Test
+    fun shortFormBlockerEngine_detectsReelsAndShortsWhileAllowingNormalScreens() {
+        // YouTube Shorts view IDs trigger block
+        val ytShorts = ShortFormBlockerEngine.detectShortFormScreen(
+            packageName = "com.google.android.youtube",
+            className = "com.google.android.apps.youtube.app.watchwhile.MainActivity",
+            viewIdsAndLabels = listOf("com.google.android.youtube:id/reel_watch_fragment")
+        )
+        assertTrue(ytShorts.isShortFormFeed)
+        assertEquals("YouTube Shorts", ytShorts.platformLabel)
+
+        // Normal YouTube long-form watch screen is allowed
+        val ytLong = ShortFormBlockerEngine.detectShortFormScreen(
+            packageName = "com.google.android.youtube",
+            className = "com.google.android.apps.youtube.app.watchwhile.MainActivity",
+            viewIdsAndLabels = listOf("com.google.android.youtube:id/watch_player")
+        )
+        assertFalse(ytLong.isShortFormFeed)
+
+        // Instagram Reels triggers block; Instagram DMs stay allowed
+        val igReels = ShortFormBlockerEngine.detectShortFormScreen(
+            packageName = "com.instagram.android",
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            viewIdsAndLabels = listOf("com.instagram.android:id/clips_viewer_view_pager")
+        )
+        assertTrue(igReels.isShortFormFeed)
+
+        val igDm = ShortFormBlockerEngine.detectShortFormScreen(
+            packageName = "com.instagram.android",
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            viewIdsAndLabels = listOf("com.instagram.android:id/direct_inbox_list")
+        )
+        assertFalse(igDm.isShortFormFeed)
+
+        // TikTok is always short-form
+        val tiktok = ShortFormBlockerEngine.detectShortFormScreen(
+            packageName = "com.zhiliaoapp.musically",
+            className = "MainActivity",
+            viewIdsAndLabels = emptyList()
+        )
+        assertTrue(tiktok.isShortFormFeed)
+    }
+
+    @Test
+    fun adaptiveCoachEngine_buildsGentleRestartAndEnergyRecommendations() {
+        val coach = AdaptiveCoachEntity(
+            systemMode = SystemMode.ADAPTIVE_COACH.name,
+            energyLevel = EnergyLevel.LOW.name,
+            lastActiveDate = "2026-11-24",
+            tomorrowFirstStep = "Send 3 Reddit DMs at 6:05 AM"
+        )
+        assertEquals(4, AdaptiveCoachEngine.computeMissedDays("2026-11-24", "2026-11-29"))
+        val gentle = AdaptiveCoachEngine.buildRecommendation(coach, "2026-11-29", null)
+        assertTrue(gentle.showGentleRestart)
+        assertEquals(2, gentle.suggestedMinutes)
+
+        val highRec = AdaptiveCoachEngine.buildRecommendation(
+            coach.copy(lastActiveDate = "2026-11-29", energyLevel = EnergyLevel.HIGH.name),
+            "2026-11-29",
+            null
+        )
+        assertFalse(highRec.showGentleRestart)
+        assertEquals(50, highRec.suggestedMinutes)
+    }
+
+    @Test
+    fun selfServiceCrud_projectsMilestonesQuestEditAndSafeUndoWorkEndToEnd() = runTest {
+        val fakeRepository = FakeSystemRepository()
+        val viewModel = MainScreenViewModel(fakeRepository)
+        advanceUntilIdle()
+
+        // Starter project is seeded automatically
+        assertTrue(fakeRepository.getAllProjectsDirect().isNotEmpty())
+
+        // Create custom project with milestones and set as Active Mission
+        viewModel.createProject(
+            title = "Client Funnel Upgrade",
+            category = "Income",
+            rank = "A-Rank",
+            milestoneTitles = listOf("Draft offer", "Send 10 DMs"),
+            setAsActiveMission = true
+        )
+        advanceUntilIdle()
+
+        val createdProject = fakeRepository.getAllProjectsDirect().first { it.title == "Client Funnel Upgrade" }
+        assertEquals(createdProject.id, fakeRepository.getAdaptiveCoachDirect()?.activeProjectId)
+        val steps = fakeRepository.getMilestonesForProjectDirect(createdProject.id)
+        assertEquals(2, steps.size)
+
+        // Add, edit, complete, and undo a quest without double-awarding Gold
+        val goldBefore = fakeRepository.getStatsDirect()!!.gold
+        viewModel.addQuest(
+            name = "Draft Reddit Case Study",
+            difficulty = QuestDifficulty.MEDIUM,
+            isCounter = false,
+            targetValue = 1,
+            associatedStat = StatType.INT,
+            recurrence = QuestRecurrence.ONE_TIME,
+            projectId = createdProject.id
+        )
+        advanceUntilIdle()
+
+        val quest = fakeRepository.questsDirect().first { it.name == "Draft Reddit Case Study" }
+        viewModel.updateQuestDetails(
+            quest = quest,
+            name = "Publish Reddit Case Study",
+            difficulty = QuestDifficulty.MEDIUM,
+            isCounter = false,
+            targetValue = 1,
+            associatedStat = StatType.INT,
+            recurrence = QuestRecurrence.ONE_TIME
+        )
+        advanceUntilIdle()
+
+        val edited = fakeRepository.questsDirect().first { it.id == quest.id }
+        assertEquals("Publish Reddit Case Study", edited.name)
+
+        viewModel.toggleQuest(edited)
+        advanceUntilIdle()
+        val goldAfterFirstComplete = fakeRepository.getStatsDirect()!!.gold
+        assertTrue(goldAfterFirstComplete > goldBefore)
+
+        // Undo and re-complete same day -> must NOT double-award gold
+        val completed = fakeRepository.questsDirect().first { it.id == quest.id }
+        assertTrue(completed.isCompleted)
+        viewModel.toggleQuest(completed)
+        advanceUntilIdle()
+        val reopened = fakeRepository.questsDirect().first { it.id == quest.id }
+        assertFalse(reopened.isCompleted)
+
+        viewModel.toggleQuest(reopened)
+        advanceUntilIdle()
+        assertEquals(goldAfterFirstComplete, fakeRepository.getStatsDirect()!!.gold)
+    }
 }
 
 private class FakeSystemRepository : SystemRepository {
@@ -291,9 +436,14 @@ private class FakeSystemRepository : SystemRepository {
     private val _activeAppSessions = MutableStateFlow<List<ActiveAppSessionEntity>>(emptyList())
     private val _osRuntimeState = MutableStateFlow<OsRuntimeStateEntity?>(null)
     private val _sleepMap = MutableStateFlow<Map<String, SleepSessionEntity>>(emptyMap())
+    private val _adaptiveCoach = MutableStateFlow<AdaptiveCoachEntity?>(null)
+    private val _projects = MutableStateFlow<List<ProjectEntity>>(emptyList())
+    private val _milestones = MutableStateFlow<List<ProjectMilestoneEntity>>(emptyList())
     private var nextQuestId = 1
     private var nextRewardId = 1
     private var nextHistoryId = 1
+    private var nextProjectId = 1
+    private var nextMilestoneId = 1
 
     override val characterStats: Flow<CharacterStatsEntity?> = _stats
     override val quests: Flow<List<QuestEntity>> = _quests
@@ -307,9 +457,13 @@ private class FakeSystemRepository : SystemRepository {
     override val osRuntimeState: Flow<OsRuntimeStateEntity?> = _osRuntimeState
     override val recentSleepSessions: Flow<List<SleepSessionEntity>> =
         _sleepMap.map { it.values.sortedByDescending { s -> s.date } }
+    override val adaptiveCoach: Flow<AdaptiveCoachEntity?> = _adaptiveCoach
+    override val projects: Flow<List<ProjectEntity>> = _projects
+    override val projectMilestones: Flow<List<ProjectMilestoneEntity>> = _milestones
 
     fun ibadahCount(): Int = _ibadahMap.value.size
     fun dailyCoreCount(): Int = _dailyCoreMap.value.size
+    fun questsDirect(): List<QuestEntity> = _quests.value
 
     override suspend fun getStatsDirect(): CharacterStatsEntity? = _stats.value
     override suspend fun updateStats(stats: CharacterStatsEntity) {
@@ -438,5 +592,48 @@ private class FakeSystemRepository : SystemRepository {
 
     override suspend fun upsertOsRuntimeState(state: OsRuntimeStateEntity) {
         _osRuntimeState.value = state
+    }
+
+    override suspend fun getAdaptiveCoachDirect(): AdaptiveCoachEntity? = _adaptiveCoach.value
+
+    override suspend fun upsertAdaptiveCoach(state: AdaptiveCoachEntity) {
+        _adaptiveCoach.value = state
+    }
+
+    override suspend fun getAllProjectsDirect(): List<ProjectEntity> = _projects.value
+
+    override suspend fun insertProject(project: ProjectEntity): Long {
+        val withId = if (project.id == 0) project.copy(id = nextProjectId++) else project
+        _projects.value = listOf(withId) + _projects.value.filterNot { it.id == withId.id }
+        return withId.id.toLong()
+    }
+
+    override suspend fun updateProject(project: ProjectEntity) {
+        _projects.value = _projects.value.map { if (it.id == project.id) project else it }
+    }
+
+    override suspend fun deleteProject(project: ProjectEntity) {
+        _projects.value = _projects.value.filterNot { it.id == project.id }
+    }
+
+    override suspend fun getMilestonesForProjectDirect(projectId: Int): List<ProjectMilestoneEntity> =
+        _milestones.value.filter { it.projectId == projectId }.sortedWith(compareBy({ it.sortOrder }, { it.id }))
+
+    override suspend fun insertMilestone(milestone: ProjectMilestoneEntity): Long {
+        val withId = if (milestone.id == 0) milestone.copy(id = nextMilestoneId++) else milestone
+        _milestones.value = _milestones.value.filterNot { it.id == withId.id } + withId
+        return withId.id.toLong()
+    }
+
+    override suspend fun updateMilestone(milestone: ProjectMilestoneEntity) {
+        _milestones.value = _milestones.value.map { if (it.id == milestone.id) milestone else it }
+    }
+
+    override suspend fun deleteMilestone(milestone: ProjectMilestoneEntity) {
+        _milestones.value = _milestones.value.filterNot { it.id == milestone.id }
+    }
+
+    override suspend fun deleteMilestonesForProject(projectId: Int) {
+        _milestones.value = _milestones.value.filterNot { it.projectId == projectId }
     }
 }

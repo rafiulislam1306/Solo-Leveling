@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   Check,
+  Edit3,
+  FolderKanban,
   MapPin,
   Moon,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -15,6 +19,7 @@ import {
   CoachingMode,
   CorePillarId,
   DailyCoreRecord,
+  DungeonProject,
   HunterProfile,
   IbadahRecord,
   PRAYER_NAMES,
@@ -22,6 +27,7 @@ import {
   PrayerLocationSettings,
   PrayerName,
   Quest,
+  QuestCadence,
   QuestDifficulty,
   RaidBailoutEntry,
   SkyCondition,
@@ -46,6 +52,7 @@ import { PenaltyZoneCard } from '../components/PenaltyZoneCard';
 
 interface QuestScreenProps {
   quests: Quest[];
+  dungeons: DungeonProject[];
   ibadahToday: IbadahRecord;
   prayerTimes: Record<PrayerName, string>;
   prayerSettings: PrayerLocationSettings;
@@ -91,14 +98,31 @@ interface QuestScreenProps {
   onCompleteSurvivalQuest: (option: SurvivalOption) => void;
   onDeployVitShield: () => void;
   onDeployIronWill: () => void;
-  onAddQuest: (
-    name: string,
-    difficulty: QuestDifficulty,
-    isCounter: boolean,
-    targetValue: number,
-    associatedStat: StatType,
-    cadence: 'DAILY' | 'WEEKLY',
+  onAddQuest: (params: {
+    name: string;
+    difficulty: QuestDifficulty;
+    isCounter: boolean;
+    targetValue: number;
+    associatedStat: StatType;
+    cadence: QuestCadence;
+    dueDate: string | null;
+    projectId: string | null;
+  }) => void;
+  onEditQuest: (
+    questId: number,
+    patch: {
+      name: string;
+      difficulty: QuestDifficulty;
+      isCounter: boolean;
+      targetValue: number;
+      associatedStat: StatType;
+      cadence: QuestCadence;
+      dueDate: string | null;
+      projectId: string | null;
+    },
   ) => void;
+  onReopenQuest: (questId: number) => void;
+  onClearCompletedOneTime: () => void;
   onDeleteQuest: (questId: number) => void;
   onToggleQuest: (questId: number) => void;
   onIncrementQuest: (questId: number, delta: number) => void;
@@ -264,12 +288,18 @@ function IbadahFoundationCard({
 
 function QuestItemRow({
   quest,
+  projectTitle,
   onToggle,
+  onReopen,
+  onEdit,
   onIncrement,
   onDelete,
 }: {
   quest: Quest;
+  projectTitle: string | null;
   onToggle: () => void;
+  onReopen: () => void;
+  onEdit: () => void;
   onIncrement: (delta: number) => void;
   onDelete: () => void;
 }) {
@@ -281,51 +311,92 @@ function QuestItemRow({
         : { label: 'A-Rank', cls: 'text-[#FCA5A5]' };
 
   const progress = quest.targetValue > 0 ? quest.currentValue / quest.targetValue : 0;
-  const cadenceLabel = quest.cadence === 'WEEKLY' ? 'WEEKLY' : 'DAILY';
+  const cadenceLabel =
+    quest.cadence === 'ONCE' ? 'ONE-TIME' : quest.cadence === 'WEEKLY' ? 'WEEKLY' : 'DAILY';
 
   return (
     <div className="py-4 first:pt-0 last:pb-0">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-[11px] font-bold tracking-wider">
-            <span className="text-[#67E8F9]">{cadenceLabel}:</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold tracking-wider">
+            <span className={quest.cadence === 'ONCE' ? 'text-[#CBD5E1]' : 'text-[#67E8F9]'}>
+              {cadenceLabel}
+            </span>
+            <span className="text-white/20">·</span>
             <span className={rankBadge.cls}>{rankBadge.label}</span>
             <span className="text-white/20">·</span>
             <span className="tabular-num text-[#FDE047]">+{quest.associatedStat}</span>
           </div>
           <h3
             className={`mt-1 break-words text-sm font-semibold ${
-              quest.isCompleted ? 'text-[#34D399]' : 'text-white'
+              quest.isCompleted ? 'text-[#34D399] line-through' : 'text-white'
             }`}
           >
             {quest.name}
           </h3>
+          {(projectTitle || quest.dueDate) && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#9FB0C2]">
+              {projectTitle && (
+                <span className="inline-flex items-center gap-1 text-[#67E8F9]">
+                  <FolderKanban className="h-3 w-3" aria-hidden="true" />
+                  <span className="max-w-[180px] truncate">{projectTitle}</span>
+                </span>
+              )}
+              {quest.dueDate && (
+                <span className="tabular-num inline-flex items-center gap-1">
+                  <Calendar className="h-3 w-3" aria-hidden="true" />
+                  <span>Due {quest.dueDate}</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={onDelete}
-          aria-label={`Delete quest ${quest.name}`}
-          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#677B8E] transition-colors hover:bg-[#EF4444]/15 hover:text-[#FCA5A5]"
-        >
-          <Trash2 className="h-4 w-4" aria-hidden="true" />
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onEdit}
+            aria-label={`Edit task ${quest.name}`}
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#677B8E] transition-colors hover:bg-white/[0.06] hover:text-white"
+          >
+            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onDelete}
+            aria-label={`Delete task ${quest.name}`}
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#677B8E] transition-colors hover:bg-[#EF4444]/15 hover:text-[#FCA5A5]"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div className="mt-3">
         {quest.isCompleted ? (
-          <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#34D399]">
-            <Check className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Cleared</span>
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#34D399]">
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Cleared</span>
+            </p>
+            <button
+              type="button"
+              onClick={onReopen}
+              aria-label={`Undo completion for ${quest.name}`}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/10 bg-[#0B121B] px-2.5 py-1 text-[11px] font-medium text-[#9FB0C2] hover:border-white/25 hover:text-white"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>Undo</span>
+            </button>
+          </div>
         ) : !quest.isCounter ? (
           <SystemButton
             glowTone="cyan"
             onClick={onToggle}
-            aria-label={`Complete quest ${quest.name}`}
+            aria-label={`Complete task ${quest.name}`}
             className="w-full"
           >
-            Complete Quest
+            Complete Task
           </SystemButton>
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -368,76 +439,139 @@ function QuestItemRow({
   );
 }
 
-function AddQuestDialog({
+function QuestFormDialog({
+  initialQuest,
+  dungeons,
   onDismiss,
   onConfirm,
 }: {
+  initialQuest: Quest | null;
+  dungeons: DungeonProject[];
   onDismiss: () => void;
-  onConfirm: (
-    name: string,
-    difficulty: QuestDifficulty,
-    isCounter: boolean,
-    target: number,
-    stat: StatType,
-    cadence: 'DAILY' | 'WEEKLY',
-  ) => void;
+  onConfirm: (params: {
+    name: string;
+    difficulty: QuestDifficulty;
+    isCounter: boolean;
+    targetValue: number;
+    associatedStat: StatType;
+    cadence: QuestCadence;
+    dueDate: string | null;
+    projectId: string | null;
+  }) => void;
 }) {
-  const [name, setName] = useState('');
-  const [difficulty, setDifficulty] = useState<QuestDifficulty>(QuestDifficulty.EASY);
-  const [cadence, setCadence] = useState<'DAILY' | 'WEEKLY'>('DAILY');
-  const [isCounter, setIsCounter] = useState(false);
-  const [targetValue, setTargetValue] = useState('10');
-  const [associatedStat, setAssociatedStat] = useState<StatType>(StatType.STR);
+  const [name, setName] = useState(initialQuest?.name ?? '');
+  const [difficulty, setDifficulty] = useState<QuestDifficulty>(
+    initialQuest?.difficulty ?? QuestDifficulty.EASY,
+  );
+  const [cadence, setCadence] = useState<QuestCadence>(initialQuest?.cadence ?? 'ONCE');
+  const [isCounter, setIsCounter] = useState(initialQuest?.isCounter ?? false);
+  const [targetValue, setTargetValue] = useState(String(initialQuest?.targetValue ?? 5));
+  const [associatedStat, setAssociatedStat] = useState<StatType>(
+    initialQuest?.associatedStat ?? StatType.INT,
+  );
+  const [dueDate, setDueDate] = useState(initialQuest?.dueDate ?? '');
+  const [projectId, setProjectId] = useState(initialQuest?.projectId ?? '');
+
+  const activeDungeons = dungeons.filter((d) => !d.isCleared || d.id === projectId);
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
     const parsedTarget = Math.max(1, parseInt(targetValue, 10) || 1);
-    onConfirm(trimmed, difficulty, isCounter, parsedTarget, associatedStat, cadence);
+    onConfirm({
+      name: trimmed,
+      difficulty,
+      isCounter,
+      targetValue: parsedTarget,
+      associatedStat,
+      cadence,
+      dueDate: dueDate.trim() || null,
+      projectId: projectId || null,
+    });
   };
 
   return (
     <SystemDialog
-      title="Create Custom Quest"
-      subtitle="Add a Daily or Weekly RPG quest tied to a real-life attribute"
+      title={initialQuest ? 'Edit Task / Quest' : 'Create Task / Quest'}
+      subtitle="Add a One-Time to-do, Daily habit, or Weekly goal"
       onDismiss={onDismiss}
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <label htmlFor="quest-name-input" className="text-xs font-medium text-[#CBD5E1]">
-            Quest Objective
+            Task / Quest Objective
           </label>
           <input
             id="quest-name-input"
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g., Read 20 Pages or 50 Pushups"
+            placeholder="e.g., Follow up with client or Read 20 Pages"
             autoFocus
             className="w-full rounded-lg border border-white/12 bg-[#070C13] px-3.5 py-2.5 text-sm text-white placeholder:text-[#677B8E] focus:border-[#22D3EE] focus:outline-none"
           />
         </div>
 
         <fieldset className="flex flex-col gap-2">
-          <legend className="text-xs font-medium text-[#CBD5E1]">Cadence</legend>
-          <div className="grid grid-cols-2 gap-2">
-            {(['DAILY', 'WEEKLY'] as const).map((cad) => (
+          <legend className="text-xs font-medium text-[#CBD5E1]">Schedule</legend>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'ONCE', label: 'One-Time' },
+                { id: 'DAILY', label: 'Daily' },
+                { id: 'WEEKLY', label: 'Weekly' },
+              ] as const
+            ).map((cad) => (
               <button
-                key={cad}
+                key={cad.id}
                 type="button"
-                onClick={() => setCadence(cad)}
-                className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                  cadence === cad
+                onClick={() => setCadence(cad.id)}
+                className={`cursor-pointer rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                  cadence === cad.id
                     ? 'border-[#22D3EE]/60 bg-[#153142] text-[#67E8F9]'
                     : 'border-white/10 bg-[#0B121B] text-[#9FB0C2] hover:text-white'
                 }`}
               >
-                {cad === 'DAILY' ? 'DAILY QUEST' : 'WEEKLY QUEST'}
+                {cad.label}
               </button>
             ))}
           </div>
         </fieldset>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="quest-project-select" className="text-xs font-medium text-[#CBD5E1]">
+              Link to Project (Optional)
+            </label>
+            <select
+              id="quest-project-select"
+              value={projectId}
+              onChange={(e) => setProjectId(e.target.value)}
+              className="rounded-lg border border-white/12 bg-[#070C13] px-3 py-2 text-xs text-white focus:border-[#22D3EE] focus:outline-none"
+            >
+              <option value="">Standalone Task</option>
+              {activeDungeons.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="quest-due-input" className="text-xs font-medium text-[#CBD5E1]">
+              Due Date (Optional)
+            </label>
+            <input
+              id="quest-due-input"
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="tabular-num rounded-lg border border-white/12 bg-[#070C13] px-3 py-2 text-xs text-white focus:border-[#22D3EE] focus:outline-none"
+            />
+          </div>
+        </div>
 
         <fieldset className="flex flex-col gap-2">
           <legend className="text-xs font-medium text-[#CBD5E1]">Difficulty Rank</legend>
@@ -480,7 +614,7 @@ function AddQuestDialog({
         </fieldset>
 
         <fieldset className="flex flex-col gap-2">
-          <legend className="text-xs font-medium text-[#CBD5E1]">Quest Type</legend>
+          <legend className="text-xs font-medium text-[#CBD5E1]">Tracking Type</legend>
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -533,7 +667,7 @@ function AddQuestDialog({
             variant="solid"
             disabled={name.trim().length === 0}
           >
-            Create Quest
+            {initialQuest ? 'Save Changes' : 'Create Task'}
           </SystemButton>
         </div>
       </form>
@@ -543,6 +677,7 @@ function AddQuestDialog({
 
 export function QuestScreen({
   quests,
+  dungeons,
   ibadahToday,
   prayerTimes,
   prayerSettings,
@@ -589,18 +724,50 @@ export function QuestScreen({
   onDeployVitShield,
   onDeployIronWill,
   onAddQuest,
+  onEditQuest,
+  onReopenQuest,
+  onClearCompletedOneTime,
   onDeleteQuest,
   onToggleQuest,
   onIncrementQuest,
 }: QuestScreenProps) {
   const [showAddDialog, setShowAddDialog] = useState(false);
+  const [editingQuest, setEditingQuest] = useState<Quest | null>(null);
   const [showLocationDialog, setShowLocationDialog] = useState(false);
+  const [quickTaskDraft, setQuickTaskDraft] = useState('');
+  const [cadenceFilter, setCadenceFilter] = useState<'ALL' | QuestCadence>('ALL');
+
   const penaltyLockoutActive = isExtendedLockoutActive(penaltyZone);
   const schedule = computeBiologicalSchedule(
     profile.bedtime,
     profile.sleepHours,
     penaltyLockoutActive,
   );
+
+  const projectTitleById = new Map(dungeons.map((d) => [d.id, d.title]));
+  const filteredQuests = quests.filter((q) => {
+    if (cadenceFilter === 'ALL') return true;
+    const effective = q.cadence ?? 'DAILY';
+    return effective === cadenceFilter;
+  });
+  const completedOneTimeCount = quests.filter((q) => q.cadence === 'ONCE' && q.isCompleted).length;
+
+  const handleInlineQuickAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = quickTaskDraft.trim();
+    if (!cleaned) return;
+    onAddQuest({
+      name: cleaned,
+      difficulty: QuestDifficulty.EASY,
+      isCounter: false,
+      targetValue: 1,
+      associatedStat: StatType.INT,
+      cadence: cadenceFilter === 'ALL' ? 'ONCE' : cadenceFilter,
+      dueDate: null,
+      projectId: null,
+    });
+    setQuickTaskDraft('');
+  };
 
   return (
     <div className="flex flex-col gap-6">
@@ -725,38 +892,104 @@ export function QuestScreen({
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-lg font-bold text-white">
-                  Layer 2 · Custom Quests
+                  Personal Tasks &amp; Habits
                 </h2>
                 <p className="mt-0.5 text-xs text-[#9FB0C2]">
-                  Daily &amp; Weekly personal habits earning XP, Gold &amp; Stats
+                  One-Time to-dos, Daily &amp; Weekly quests — edit or add anytime
                 </p>
               </div>
               <Sparkles className="h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+            </div>
+
+            {/* 1-Line Inline Quick-Add Bar */}
+            <form onSubmit={handleInlineQuickAdd} className="mt-3.5 flex gap-2">
+              <input
+                type="text"
+                aria-label="Quick add a task"
+                value={quickTaskDraft}
+                onChange={(e) => setQuickTaskDraft(e.target.value)}
+                placeholder="Type a task and press Enter..."
+                className="min-w-0 flex-1 rounded-lg border border-white/12 bg-[#070C13] px-3 py-2 text-xs text-white placeholder:text-[#677B8E] focus:border-[#22D3EE] focus:outline-none"
+              />
+              <SystemButton
+                type="submit"
+                glowTone="cyan"
+                variant="solid"
+                disabled={quickTaskDraft.trim().length === 0}
+                className="min-h-[36px] px-3 py-1.5"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add</span>
+              </SystemButton>
+            </form>
+
+            {/* Cadence Filter Strip + Clear Done */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1" role="group" aria-label="Filter tasks by schedule">
+                {(
+                  [
+                    { id: 'ALL', label: `All (${quests.length})` },
+                    { id: 'ONCE', label: 'One-Time' },
+                    { id: 'DAILY', label: 'Daily' },
+                    { id: 'WEEKLY', label: 'Weekly' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setCadenceFilter(item.id)}
+                    aria-pressed={cadenceFilter === item.id}
+                    className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      cadenceFilter === item.id
+                        ? 'border-[#22D3EE]/60 bg-[#153142] text-[#67E8F9]'
+                        : 'border-white/10 bg-[#0A111A] text-[#9FB0C2] hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              {completedOneTimeCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearCompletedOneTime}
+                  className="cursor-pointer text-[11px] font-medium text-[#9FB0C2] underline-offset-4 hover:text-white hover:underline"
+                >
+                  Clear {completedOneTimeCount} done
+                </button>
+              )}
             </div>
 
             <div className="my-4">
               <SystemDivider glowTone="gray" />
             </div>
 
-            {quests.length === 0 ? (
+            {filteredQuests.length === 0 ? (
               <div className="py-6 text-center">
-                <p className="text-xs text-[#9FB0C2]">No custom quests posted yet.</p>
+                <p className="text-xs text-[#9FB0C2]">
+                  {quests.length === 0
+                    ? 'No tasks added yet. Type one above or open full options.'
+                    : 'No tasks match this filter.'}
+                </p>
                 <SystemButton
                   glowTone="cyan"
                   onClick={() => setShowAddDialog(true)}
                   className="mt-3"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Create First Quest</span>
+                  <span>Add Task with Options</span>
                 </SystemButton>
               </div>
             ) : (
               <div className="divide-y divide-white/[0.06]">
-                {quests.map((quest) => (
+                {filteredQuests.map((quest) => (
                   <QuestItemRow
                     key={quest.id}
                     quest={quest}
+                    projectTitle={quest.projectId ? projectTitleById.get(quest.projectId) ?? null : null}
                     onToggle={() => onToggleQuest(quest.id)}
+                    onReopen={() => onReopenQuest(quest.id)}
+                    onEdit={() => setEditingQuest(quest)}
                     onIncrement={(delta) => onIncrementQuest(quest.id, delta)}
                     onDelete={() => onDeleteQuest(quest.id)}
                   />
@@ -767,12 +1000,22 @@ export function QuestScreen({
         </div>
       </div>
 
-      {showAddDialog && (
-        <AddQuestDialog
-          onDismiss={() => setShowAddDialog(false)}
-          onConfirm={(name, difficulty, isCounter, target, stat, cadence) => {
-            onAddQuest(name, difficulty, isCounter, target, stat, cadence);
+      {(showAddDialog || editingQuest) && (
+        <QuestFormDialog
+          initialQuest={editingQuest}
+          dungeons={dungeons}
+          onDismiss={() => {
             setShowAddDialog(false);
+            setEditingQuest(null);
+          }}
+          onConfirm={(params) => {
+            if (editingQuest) {
+              onEditQuest(editingQuest.id, params);
+            } else {
+              onAddQuest(params);
+            }
+            setShowAddDialog(false);
+            setEditingQuest(null);
           }}
         />
       )}

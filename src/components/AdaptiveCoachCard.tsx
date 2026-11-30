@@ -32,6 +32,8 @@ import {
   computeWeeklyCoachAudit,
   evaluateCoachPillars,
   formatTime24To12,
+  getMissionMetricActionLabel,
+  getMissionMetricLabel,
 } from '../logic/adaptiveCoachEngine';
 import { SystemButton, SystemCard, SystemDivider, SystemProgressBar } from './SystemComponents';
 
@@ -41,6 +43,7 @@ interface AdaptiveCoachCardProps {
   dailyCoreToday: DailyCoreRecord;
   dailyCoreByDate: Record<string, DailyCoreRecord>;
   todayStr: string;
+  nextProjectFloorTitle?: string | null;
   onSetEnergyMode: (mode: EnergyMode) => void;
   onIncrementOutreach: (delta: number) => void;
   onUpdateMorningStep: (step: string) => void;
@@ -49,6 +52,7 @@ interface AdaptiveCoachCardProps {
   onStartPlannedLeisure: (minutes: number) => void;
   onStartQuickStrike: (minutes: number) => void;
   onOpenPauseSpiral: () => void;
+  onEditMission: () => void;
   onDismissWelcomeBack: (reason: SpiralTrigger | null, startTenMinRestart?: boolean) => void;
 }
 
@@ -74,6 +78,7 @@ export function AdaptiveCoachCard({
   dailyCoreToday,
   dailyCoreByDate,
   todayStr,
+  nextProjectFloorTitle,
   onSetEnergyMode,
   onIncrementOutreach,
   onUpdateMorningStep,
@@ -82,6 +87,7 @@ export function AdaptiveCoachCard({
   onStartPlannedLeisure,
   onStartQuickStrike,
   onOpenPauseSpiral,
+  onEditMission,
   onDismissWelcomeBack,
 }: AdaptiveCoachCardProps) {
   const [editingMorningStep, setEditingMorningStep] = useState(false);
@@ -105,6 +111,9 @@ export function AdaptiveCoachCard({
     coach.mission.bedCutoff24,
     coach.mission.wakeTarget24,
   );
+  const wakeLabel = formatTime24To12(coach.mission.wakeTarget24);
+  const metricLabel = getMissionMetricLabel(coach.mission);
+  const metricActionLabel = getMissionMetricActionLabel(coach.mission);
 
   const handleSaveMorningStep = (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,16 +201,27 @@ export function AdaptiveCoachCard({
         {/* Header + 1-Tap Pause Spiral Circuit Breaker */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#67E8F9]">
-              Adaptive Coach · 1 Focused Mission
-            </p>
+            <div className="flex items-center gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#67E8F9]">
+                Adaptive Coach · 1 Focused Mission
+              </p>
+              <button
+                type="button"
+                onClick={onEditMission}
+                aria-label="Edit primary mission"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/10 bg-[#0D1824] px-2 py-0.5 text-[10px] font-semibold text-[#9FB0C2] transition-colors hover:border-[#22D3EE]/50 hover:text-white"
+              >
+                <Edit3 className="h-3 w-3" aria-hidden="true" />
+                <span>Edit</span>
+              </button>
+            </div>
             <h2 className="font-display mt-0.5 text-lg font-bold text-white sm:text-xl">
               {coach.mission.title}
             </h2>
             <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#9FB0C2]">
               <span className="inline-flex items-center gap-1">
                 <Sunrise className="h-3.5 w-3.5 text-[#22D3EE]" aria-hidden="true" />
-                <span>Wake {formatTime24To12(coach.mission.wakeTarget24)}</span>
+                <span>Wake {wakeLabel}</span>
               </span>
               <span className="text-white/20" aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1">
@@ -292,7 +312,7 @@ export function AdaptiveCoachCard({
             <div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#67E8F9]">
-                  1 · Morning Strike (6–9 AM)
+                  1 · Morning Strike ({wakeLabel})
                 </span>
                 {progress.morningDone && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#34D399]">
@@ -329,6 +349,15 @@ export function AdaptiveCoachCard({
                     autoFocus
                     className="w-full rounded-lg border border-white/15 bg-[#060B11] px-2.5 py-2 text-xs text-white focus:border-[#22D3EE] focus:outline-none"
                   />
+                  {nextProjectFloorTitle && (
+                    <button
+                      type="button"
+                      onClick={() => setMorningDraft(nextProjectFloorTitle)}
+                      className="cursor-pointer self-start rounded border border-[#22D3EE]/30 bg-[#0D1E2B] px-2 py-1 text-left text-[10px] font-medium text-[#67E8F9] hover:border-[#22D3EE]/65"
+                    >
+                      Use Next Project Floor
+                    </button>
+                  )}
                   <div className="flex justify-end gap-1.5">
                     <SystemButton
                       glowTone="gray"
@@ -349,11 +378,11 @@ export function AdaptiveCoachCard({
                 </form>
               )}
 
-              {/* Outreach Counter */}
+              {/* Daily Mission Counter */}
               <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#070C13] px-3 py-2">
-                <div>
-                  <p className="text-[10px] uppercase tracking-wider text-[#677B8E]">
-                    Client Outreach
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] uppercase tracking-wider text-[#677B8E]">
+                    {metricLabel}
                   </p>
                   <p className="tabular-num text-sm font-bold text-white">
                     {planToday.outreachDone}{' '}
@@ -362,10 +391,10 @@ export function AdaptiveCoachCard({
                     </span>
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
-                    aria-label="Decrease outreach count"
+                    aria-label={`Decrease ${metricLabel} count`}
                     disabled={planToday.outreachDone <= 0}
                     onClick={() => onIncrementOutreach(-1)}
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-white/10 bg-[#0D1622] text-[#9FB0C2] hover:text-white disabled:opacity-40"
@@ -374,12 +403,12 @@ export function AdaptiveCoachCard({
                   </button>
                   <button
                     type="button"
-                    aria-label="Log 1 client outreach"
+                    aria-label={`Log 1 ${metricLabel}`}
                     onClick={() => onIncrementOutreach(1)}
                     className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-[#22D3EE]/55 bg-[#122D3D] px-2.5 text-xs font-semibold text-[#67E8F9] hover:border-[#22D3EE] hover:text-white"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>+1 Sent</span>
+                    <span>+1 {metricActionLabel}</span>
                   </button>
                 </div>
               </div>
@@ -516,8 +545,8 @@ export function AdaptiveCoachCard({
                   htmlFor="tomorrow-step-input"
                   className="mt-2 block text-xs leading-relaxed text-[#CBD5E1]"
                 >
-                  Pick tomorrow&apos;s <strong className="text-white">ONE 6:00 AM step</strong> so
-                  you wake up on autopilot:
+                  Pick tomorrow&apos;s <strong className="text-white">ONE {wakeLabel} step</strong>{' '}
+                  so you wake up on autopilot:
                 </label>
 
                 <input
@@ -525,11 +554,20 @@ export function AdaptiveCoachCard({
                   type="text"
                   value={tomorrowDraft}
                   onChange={(e) => setTomorrowDraft(e.target.value)}
-                  placeholder="e.g. Message 5 SaaS founders about Reddit posts"
+                  placeholder="Type your exact first task for tomorrow morning"
                   className="mt-2 w-full rounded-lg border border-white/12 bg-[#060B11] px-3 py-2 text-xs text-white placeholder:text-[#677B8E] focus:border-[#22D3EE] focus:outline-none"
                 />
 
                 <div className="mt-2 flex flex-wrap gap-1">
+                  {nextProjectFloorTitle && (
+                    <button
+                      type="button"
+                      onClick={() => setTomorrowDraft(nextProjectFloorTitle)}
+                      className="cursor-pointer rounded border border-[#22D3EE]/35 bg-[#0D1E2B] px-2 py-1 text-left text-[10px] font-medium text-[#67E8F9] hover:border-[#22D3EE]/70"
+                    >
+                      Use Next Project Step
+                    </button>
+                  )}
                   {MORNING_STEP_SUGGESTIONS.slice(0, 2).map((suggestion, idx) => (
                     <button
                       key={idx}
@@ -552,7 +590,9 @@ export function AdaptiveCoachCard({
               >
                 <Send className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  {progress.nightLockDone ? 'Update Tomorrow’s 6 AM Step' : 'Lock Tomorrow’s 6 AM Step'}
+                  {progress.nightLockDone
+                    ? `Update ${wakeLabel} Step`
+                    : `Lock Tomorrow’s ${wakeLabel} Step`}
                 </span>
               </SystemButton>
             </form>
@@ -573,7 +613,7 @@ export function AdaptiveCoachCard({
               <BarChart3 className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
               <span>7-Day Coach Audit</span>
               <span className="tabular-num font-normal text-[#677B8E]">
-                · {weeklyAudit.totalOutreach} outreach · {weeklyAudit.totalFocusMinutes}m focused
+                · {weeklyAudit.totalOutreach} {metricActionLabel.toLowerCase()} · {weeklyAudit.totalFocusMinutes}m focused
               </span>
             </span>
             {showWeeklyAudit ? (
@@ -593,7 +633,9 @@ export function AdaptiveCoachCard({
                   </p>
                 </div>
                 <div className="rounded-lg border border-white/[0.06] bg-[#0D1622] px-3 py-2">
-                  <p className="text-[10px] uppercase tracking-wider text-[#677B8E]">Outreach Sent</p>
+                  <p className="truncate text-[10px] uppercase tracking-wider text-[#677B8E]">
+                    {metricLabel}
+                  </p>
                   <p className="tabular-num mt-0.5 text-base font-bold text-[#67E8F9]">
                     {weeklyAudit.totalOutreach}
                   </p>

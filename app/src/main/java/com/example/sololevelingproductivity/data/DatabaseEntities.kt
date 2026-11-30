@@ -46,7 +46,10 @@ data class QuestEntity(
     val currentValue: Int, // progress, e.g. 0
     val associatedStat: StatType,
     val isCompleted: Boolean,
-    val lastCompletedTimestamp: Long // Milliseconds to handle daily resets
+    val lastCompletedTimestamp: Long, // Milliseconds to handle daily resets
+    val recurrence: String = "DAILY", // ONE_TIME | DAILY | WEEKLY
+    val dueDate: String = "",
+    val projectId: Int? = null
 )
 
 @Entity(tableName = "rewards")
@@ -189,6 +192,56 @@ data class OsRuntimeStateEntity(
     val deepRaidStartedAtMs: Long = 0L,
     val deepRaidDurationMinutes: Int = 0,
     val autoSleepDetectEnabled: Boolean = true,
-    val osFirewallEnabled: Boolean = true
+    val osFirewallEnabled: Boolean = true,
+    val shortFormShieldEnabled: Boolean = true
 )
+
+// --- Phase 3: Adaptive Coach, Self-Service Projects & Milestones ---
+
+@Entity(tableName = "adaptive_coach_state")
+data class AdaptiveCoachEntity(
+    @PrimaryKey val id: Int = 1,
+    val systemMode: String = "ADAPTIVE_COACH", // ADAPTIVE_COACH | STRICT_SYSTEM
+    val energyLevel: String = "NORMAL", // LOW | NORMAL | HIGH
+    val primaryMissionTitle: String = "Land Reddit Posting Service Clients",
+    val primaryCounterLabel: String = "Outreach Sent",
+    val primaryCounterTarget: Int = 5,
+    val primaryCounterToday: Int = 0,
+    val primaryCounterDate: String = "",
+    val tomorrowFirstStep: String = "Send 3 Reddit outreach DMs to SaaS founders at 6:05 AM",
+    val wakeTargetLabel: String = "06:00 AM",
+    val cutoffTargetLabel: String = "12:30 AM",
+    val jobWindowLabel: String = "10:00 AM - 6:00 PM",
+    val jobTitle: String = "Grameenphone Center",
+    val lastActiveDate: String = "",
+    val nonNegWakeDone: Boolean = false,
+    val nonNegCutoffDone: Boolean = false,
+    val nonNegFocusDone: Boolean = false,
+    val nonNegDate: String = "",
+    val overwhelmedModeActive: Boolean = false,
+    val plannedLeisureActive: Boolean = false,
+    val activeProjectId: Int? = null
+)
+
+@Entity(tableName = "projects")
+data class ProjectEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val title: String,
+    val category: String = "Income",
+    val rank: String = "B-Rank",
+    val xpReward: Int = 250,
+    val goldReward: Int = 120,
+    val isCompleted: Boolean = false,
+    val createdAtMs: Long = 0L
+)
+
+@Entity(tableName = "project_milestones")
+data class ProjectMilestoneEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val projectId: Int,
+    val title: String,
+    val isCompleted: Boolean = false,
+    val sortOrder: Int = 0
+)
+
 

@@ -33,10 +33,22 @@ export function createDefaultPrimaryMission(): PrimaryMissionConfig {
   return {
     title: 'Reddit Posting Service — Client Acquisition',
     dailyOutreachTarget: 5,
+    metricLabel: 'Client Outreach',
+    metricActionLabel: 'Sent',
     wakeTarget24: '06:00',
     bedCutoff24: '00:30',
     officeWindowLabel: '10:00 AM – 6:00 PM · Grameenphone Center',
   };
+}
+
+export function getMissionMetricLabel(mission: PrimaryMissionConfig): string {
+  const label = mission.metricLabel?.trim();
+  return label && label.length > 0 ? label : 'Client Outreach';
+}
+
+export function getMissionMetricActionLabel(mission: PrimaryMissionConfig): string {
+  const label = mission.metricActionLabel?.trim();
+  return label && label.length > 0 ? label : 'Sent';
 }
 
 export function createDefaultDailyCoachPlan(
@@ -108,6 +120,8 @@ export function getAdaptiveTargets(
   energyMode: EnergyMode,
 ): AdaptiveDayTargets {
   const baseTarget = Math.max(1, Math.round(mission.dailyOutreachTarget || 5));
+  const wakeLabel = formatTime24To12(mission.wakeTarget24);
+  const metricLower = getMissionMetricLabel(mission).toLowerCase();
   if (energyMode === 'HIGH') {
     return {
       outreachTarget: Math.max(baseTarget + 3, Math.round(baseTarget * 1.6)),
@@ -115,7 +129,7 @@ export function getAdaptiveTargets(
       minFocusMinutes: 25,
       pillarsRequiredForWin: 3,
       label: 'High Energy · Push Day',
-      guidance: 'Use your 6–9 AM peak window for a 50m outreach sprint before office.',
+      guidance: `Use your ${wakeLabel} morning peak window for a 50m focused sprint on your mission.`,
     };
   }
   if (energyMode === 'LOW') {
@@ -125,8 +139,7 @@ export function getAdaptiveTargets(
       minFocusMinutes: 10,
       pillarsRequiredForWin: 2,
       label: 'Low Energy · Minimum Viable Day',
-      guidance:
-        'Shrink the bar to stay consistent: 1 outreach or one 10m Quick-Strike + bedtime cutoff keeps your streak alive.',
+      guidance: `Shrink the bar to stay consistent: 1 ${metricLower} or one 10m Quick-Strike + bedtime cutoff keeps your streak alive.`,
     };
   }
   return {
@@ -135,7 +148,7 @@ export function getAdaptiveTargets(
     minFocusMinutes: 15,
     pillarsRequiredForWin: 3,
     label: 'Normal · Steady Tempo',
-    guidance: 'Run one 25m morning strike before office, then take guilt-free planned rest at night.',
+    guidance: `Run one 25m sprint starting after ${wakeLabel}, then take guilt-free planned rest at night.`,
   };
 }
 

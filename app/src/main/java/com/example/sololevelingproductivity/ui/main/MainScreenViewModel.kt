@@ -6,6 +6,7 @@ import com.example.sololevelingproductivity.config.QuestDifficulty
 import com.example.sololevelingproductivity.config.StatType
 import com.example.sololevelingproductivity.config.SystemConfig
 import com.example.sololevelingproductivity.data.ActiveAppSessionEntity
+import com.example.sololevelingproductivity.data.AdaptiveCoachEntity
 import com.example.sololevelingproductivity.data.BiomarkerEntity
 import com.example.sololevelingproductivity.data.CharacterStatsEntity
 import com.example.sololevelingproductivity.data.DailyCoreEntity
@@ -14,6 +15,8 @@ import com.example.sololevelingproductivity.data.IbadahEntity
 import com.example.sololevelingproductivity.data.ManagedAppEntity
 import com.example.sololevelingproductivity.data.OsRuntimeStateEntity
 import com.example.sololevelingproductivity.data.PenaltyZoneEntity
+import com.example.sololevelingproductivity.data.ProjectEntity
+import com.example.sololevelingproductivity.data.ProjectMilestoneEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.data.RewardEntity
 import com.example.sololevelingproductivity.data.SleepSessionEntity
@@ -23,15 +26,20 @@ import com.example.sololevelingproductivity.launcher.AppTier
 import com.example.sololevelingproductivity.launcher.InstalledAppsHelper
 import com.example.sololevelingproductivity.launcher.SleepWakeEngine
 import com.example.sololevelingproductivity.logic.ActiveStatPerks
+import com.example.sololevelingproductivity.logic.AdaptiveCoachEngine
 import com.example.sololevelingproductivity.logic.BiologicalSchedule
+import com.example.sololevelingproductivity.logic.CoachRecommendation
 import com.example.sololevelingproductivity.logic.ComputedRankAssessment
 import com.example.sololevelingproductivity.logic.CoreQuestRewardResult
 import com.example.sololevelingproductivity.logic.DailyCoreEngine
+import com.example.sololevelingproductivity.logic.EnergyLevel
 import com.example.sololevelingproductivity.logic.HydrationPlan
 import com.example.sololevelingproductivity.logic.PenaltyEngine
 import com.example.sololevelingproductivity.logic.ProfileEngine
+import com.example.sololevelingproductivity.logic.QuestRecurrence
 import com.example.sololevelingproductivity.logic.RankAndPerksEngine
 import com.example.sololevelingproductivity.logic.SurvivalOption
+import com.example.sololevelingproductivity.logic.SystemMode
 import com.example.sololevelingproductivity.util.PrayerTimeCalculator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -65,11 +73,12 @@ sealed interface SystemNotification {
     data class VitShieldDeployed(val goldRefunded: Int, val senRestored: Int, val remainingShields: Int) : SystemNotification
 }
 
-enum class ActiveTab {
-    OS,
-    STATUS,
-    QUESTS,
-    SHOP
+enum class ActiveTab(val label: String) {
+    OS("HOME"),
+    QUESTS("QUESTS"),
+    PROJECTS("PROJECTS"),
+    STATUS("STATUS"),
+    SHOP("SHOP")
 }
 
 data class MainUiState(
@@ -86,6 +95,15 @@ data class MainUiState(
     val activeAppSessions: List<ActiveAppSessionEntity> = emptyList(),
     val sleepToday: SleepSessionEntity? = null,
     val osRuntime: OsRuntimeStateEntity = OsRuntimeStateEntity(),
+    val adaptiveCoach: AdaptiveCoachEntity = AdaptiveCoachEntity(),
+    val coachRecommendation: CoachRecommendation = AdaptiveCoachEngine.buildRecommendation(
+        coach = AdaptiveCoachEntity(),
+        todayDate = "",
+        nextProjectStep = null
+    ),
+    val projects: List<ProjectEntity> = emptyList(),
+    val projectMilestones: List<ProjectMilestoneEntity> = emptyList(),
+    val nextProjectStep: String? = null,
     val prayerTimesFormatted: Map<String, String> = emptyMap(),
     val hydrationPlan: HydrationPlan = ProfileEngine.calculateHydrationPlan(ProfileEngine.DEFAULT_WEIGHT_KG),
     val biologicalSchedule: BiologicalSchedule = ProfileEngine.calculateBiologicalSchedule(),
@@ -131,6 +149,12 @@ private data class OsLauncherBundle(
     val activeAppSessions: List<ActiveAppSessionEntity>,
     val sleepToday: SleepSessionEntity?,
     val osRuntime: OsRuntimeStateEntity?
+)
+
+private data class CoachAndProjectBundle(
+    val coach: AdaptiveCoachEntity?,
+    val projects: List<ProjectEntity>,
+    val milestones: List<ProjectMilestoneEntity>
 )
 
 private data class UiControlBundle(
@@ -182,6 +206,14 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         OsLauncherBundle(managedApps, activeAppSessions, sleepToday, osRuntime)
     }
 
+    private val coachAndProjectFlows = combine(
+        repository.adaptiveCoach,
+        repository.projects,
+        repository.projectMilestones
+    ) { coach, projects, milestones ->
+        CoachAndProjectBundle(coach, projects, milestones)
+    }
+
     private val uiControlFlows = combine(
         _activeTab,
         _notification,
@@ -194,12 +226,29 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         coreFlows,
         moduleFlows,
         osFlows,
+        coachAndProjectFlows,
         uiControlFlows
-    ) { core, modules, osData, uiCtrl ->
+    ) { core, modules, osData, coachData, uiCtrl ->
         val profile = core.profile ?: HunterProfileEntity()
         val penalty = modules.penaltyZone ?: PenaltyEngine.createDefaultPenaltyZone()
         val biomarkers = modules.biomarkers ?: RankAndPerksEngine.createDefaultBiomarkers()
-        val lockoutActive = PenaltyEngine.isPenaltyLockoutActive(penalty, todayStr)
+        val coach = AdaptiveCoachEngine.normalizeForToday(
+            coachData.coach ?: AdaptiveCoachEntity(),
+            todayStr
+        )
+        val isStrict = AdaptiveCoachEngine.parseMode(coach.systemMode) == SystemMode.STRICT_SYSTEM
+        val lockoutActive = isStrict && PenaltyEngine.isPenaltyLockoutActive(penalty, todayStr)
+
+        val nextStep = AdaptiveCoachEngine.findNextProjectStep(
+            projects = coachData.projects,
+            milestones = coachData.milestones,
+            activeProjectId = coach.activeProjectId
+        )
+        val recommendation = AdaptiveCoachEngine.buildRecommendation(
+            coach = coach,
+            todayDate = todayStr,
+            nextProjectStep = nextStep
+        )
 
         val timesFormatted = PrayerTimeCalculator.getFormattedPrayerTimesForToday(
             latitude = profile.latitude,
@@ -241,6 +290,11 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
             activeAppSessions = osData.activeAppSessions,
             sleepToday = osData.sleepToday,
             osRuntime = osData.osRuntime ?: OsRuntimeStateEntity(),
+            adaptiveCoach = coach,
+            coachRecommendation = recommendation,
+            projects = coachData.projects,
+            projectMilestones = coachData.milestones,
+            nextProjectStep = nextStep,
             prayerTimesFormatted = timesFormatted,
             hydrationPlan = hydration,
             biologicalSchedule = schedule,
@@ -279,6 +333,43 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
             repository.upsertOsRuntimeState(OsRuntimeStateEntity())
         }
         repository.purgeExpiredAppSessions(System.currentTimeMillis())
+
+        // Initialize Adaptive Coach & seed starter Project on first launch
+        var coach = repository.getAdaptiveCoachDirect()
+        if (coach == null) {
+            coach = AdaptiveCoachEntity(
+                primaryCounterDate = todayStr,
+                nonNegDate = todayStr,
+                lastActiveDate = todayStr
+            )
+            repository.upsertAdaptiveCoach(coach)
+        } else {
+            val normalized = AdaptiveCoachEngine.normalizeForToday(coach, todayStr)
+            if (normalized != coach) {
+                repository.upsertAdaptiveCoach(normalized)
+                coach = normalized
+            }
+        }
+
+        if (repository.getAllProjectsDirect().isEmpty()) {
+            val (starterProject, starterMilestones) = AdaptiveCoachEngine.createStarterProjectAndMilestones(
+                System.currentTimeMillis()
+            )
+            val projectId = repository.insertProject(starterProject).toInt()
+            starterMilestones.forEachIndexed { idx, title ->
+                repository.insertMilestone(
+                    ProjectMilestoneEntity(
+                        projectId = projectId,
+                        title = title,
+                        isCompleted = false,
+                        sortOrder = idx
+                    )
+                )
+            }
+            if (coach.activeProjectId == null) {
+                repository.upsertAdaptiveCoach(coach.copy(activeProjectId = projectId))
+            }
+        }
 
         // Seed official [E2] presets on fresh install
         if (repository.getAllRewardsDirect().isEmpty()) {
@@ -330,7 +421,9 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
             }
         }
 
-        // 2. Layer 1 Core Quests past-day rollover & Penalty Zone activation
+        // 2. Layer 1 Core Quests past-day rollover & Mode-aware Penalty Zone activation
+        val activeCoach = repository.getAdaptiveCoachDirect() ?: AdaptiveCoachEntity()
+        val isStrictMode = AdaptiveCoachEngine.parseMode(activeCoach.systemMode) == SystemMode.STRICT_SYSTEM
         val pastCoreList = repository.getUnevaluatedPastDailyCore(todayStr)
         for (pastCore in pastCoreList) {
             val completedCount = DailyCoreEngine.countCompletedCoreQuests(pastCore)
@@ -347,20 +440,29 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
             repository.updateDailyCore(pastCore.copy(evaluated = true))
 
             if (failedCount > 0) {
-                val activation = PenaltyEngine.activatePenaltyZone(
-                    stats = workingStats,
-                    sourceDate = pastCore.date,
-                    activeDate = todayStr,
-                    failedCount = failedCount
-                )
-                workingStats = activation.stats
-                repository.updatePenaltyZone(activation.penaltyZone)
-                logHistory(
-                    date = todayStr,
-                    category = "PENALTY",
-                    severity = "CRITICAL",
-                    message = activation.historyMessage
-                )
+                if (isStrictMode) {
+                    val activation = PenaltyEngine.activatePenaltyZone(
+                        stats = workingStats,
+                        sourceDate = pastCore.date,
+                        activeDate = todayStr,
+                        failedCount = failedCount
+                    )
+                    workingStats = activation.stats
+                    repository.updatePenaltyZone(activation.penaltyZone)
+                    logHistory(
+                        date = todayStr,
+                        category = "PENALTY",
+                        severity = "CRITICAL",
+                        message = activation.historyMessage
+                    )
+                } else {
+                    logHistory(
+                        date = todayStr,
+                        category = "COACH",
+                        severity = "INFO",
+                        message = "[ADAPTIVE COACH] Fresh day reset for ${pastCore.date}. No harsh penalties applied — start with one 2-minute step."
+                    )
+                }
             } else {
                 logHistory(
                     date = pastCore.date,
@@ -407,21 +509,27 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
             )
         }
 
-        // 5. Daily reset for custom quests completed on a previous day
+        // 5. Recurrence-aware reset: reset DAILY quests on a new day and WEEKLY quests on a new week; keep ONE_TIME quests finished
         val now = System.currentTimeMillis()
         val todayCal = Calendar.getInstance().apply { timeInMillis = now }
         val questsList = repository.quests.first()
-        val needsReset = questsList.any { quest ->
-            if (quest.lastCompletedTimestamp > 0) {
-                val completedDay = Calendar.getInstance().apply { timeInMillis = quest.lastCompletedTimestamp }
-                todayCal.get(Calendar.DAY_OF_YEAR) != completedDay.get(Calendar.DAY_OF_YEAR) ||
-                    todayCal.get(Calendar.YEAR) != completedDay.get(Calendar.YEAR)
-            } else {
-                false
+        for (quest in questsList) {
+            if (!quest.isCompleted || quest.lastCompletedTimestamp <= 0L) continue
+            val recurrence = AdaptiveCoachEngine.parseRecurrence(quest.recurrence)
+            if (recurrence == QuestRecurrence.ONE_TIME) continue
+
+            val completedDay = Calendar.getInstance().apply { timeInMillis = quest.lastCompletedTimestamp }
+            val crossedDay = todayCal.get(Calendar.DAY_OF_YEAR) != completedDay.get(Calendar.DAY_OF_YEAR) ||
+                todayCal.get(Calendar.YEAR) != completedDay.get(Calendar.YEAR)
+            val crossedWeek = todayCal.get(Calendar.WEEK_OF_YEAR) != completedDay.get(Calendar.WEEK_OF_YEAR) ||
+                todayCal.get(Calendar.YEAR) != completedDay.get(Calendar.YEAR)
+
+            val shouldReset = (recurrence == QuestRecurrence.DAILY && crossedDay) ||
+                (recurrence == QuestRecurrence.WEEKLY && crossedWeek)
+
+            if (shouldReset) {
+                repository.updateQuest(quest.copy(currentValue = 0, isCompleted = false))
             }
-        }
-        if (needsReset) {
-            repository.resetAllDailyQuests()
         }
     }
 
@@ -977,19 +1085,61 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         _notification.value = null
     }
 
-    // --- Layer 2: Custom Quest Actions ---
-    fun addQuest(name: String, difficulty: QuestDifficulty, isCounter: Boolean, targetValue: Int, associatedStat: StatType) {
+    // --- Layer 2: Custom Quest Actions (Self-Service Add / Edit / Complete / Undo / Delete) ---
+    fun addQuest(
+        name: String,
+        difficulty: QuestDifficulty,
+        isCounter: Boolean,
+        targetValue: Int,
+        associatedStat: StatType,
+        recurrence: QuestRecurrence = QuestRecurrence.DAILY,
+        projectId: Int? = null
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
         viewModelScope.launch {
             repository.insertQuest(
                 QuestEntity(
-                    name = name,
+                    name = cleanName,
                     difficulty = difficulty,
                     isCounter = isCounter,
                     targetValue = if (isCounter) max(1, targetValue) else 1,
                     currentValue = 0,
                     associatedStat = associatedStat,
                     isCompleted = false,
-                    lastCompletedTimestamp = 0L
+                    lastCompletedTimestamp = 0L,
+                    recurrence = recurrence.name,
+                    projectId = projectId
+                )
+            )
+            touchActiveDate()
+        }
+    }
+
+    fun updateQuestDetails(
+        quest: QuestEntity,
+        name: String,
+        difficulty: QuestDifficulty,
+        isCounter: Boolean,
+        targetValue: Int,
+        associatedStat: StatType,
+        recurrence: QuestRecurrence,
+        projectId: Int? = quest.projectId
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        viewModelScope.launch {
+            val safeTarget = if (isCounter) max(1, targetValue) else 1
+            repository.updateQuest(
+                quest.copy(
+                    name = cleanName,
+                    difficulty = difficulty,
+                    isCounter = isCounter,
+                    targetValue = safeTarget,
+                    currentValue = quest.currentValue.coerceIn(0, safeTarget),
+                    associatedStat = associatedStat,
+                    recurrence = recurrence.name,
+                    projectId = projectId
                 )
             )
         }
@@ -1002,15 +1152,29 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
     }
 
     fun toggleQuest(quest: QuestEntity) {
-        if (quest.isCompleted) return
         viewModelScope.launch {
-            val updated = quest.copy(
-                currentValue = quest.targetValue,
-                isCompleted = true,
-                lastCompletedTimestamp = System.currentTimeMillis()
-            )
-            repository.updateQuest(updated)
-            awardRewards(quest.difficulty, quest.associatedStat, quest.name)
+            if (quest.isCompleted) {
+                // Safe Undo / Reopen without duplicating rewards later
+                repository.updateQuest(
+                    quest.copy(
+                        currentValue = 0,
+                        isCompleted = false
+                    )
+                )
+            } else {
+                val alreadyAwardedToday = quest.lastCompletedTimestamp > 0L &&
+                    SleepWakeEngine.getLocalDateString(quest.lastCompletedTimestamp) == todayStr
+                val updated = quest.copy(
+                    currentValue = quest.targetValue,
+                    isCompleted = true,
+                    lastCompletedTimestamp = System.currentTimeMillis()
+                )
+                repository.updateQuest(updated)
+                if (!alreadyAwardedToday) {
+                    awardRewards(quest.difficulty, quest.associatedStat, quest.name)
+                }
+                touchActiveDate()
+            }
         }
     }
 
@@ -1019,15 +1183,18 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         viewModelScope.launch {
             val newValue = (quest.currentValue + delta).coerceIn(0, quest.targetValue)
             val isNowCompleted = newValue >= quest.targetValue
+            val alreadyAwardedToday = quest.lastCompletedTimestamp > 0L &&
+                SleepWakeEngine.getLocalDateString(quest.lastCompletedTimestamp) == todayStr
             val updated = quest.copy(
                 currentValue = newValue,
                 isCompleted = isNowCompleted,
                 lastCompletedTimestamp = if (isNowCompleted) System.currentTimeMillis() else quest.lastCompletedTimestamp
             )
             repository.updateQuest(updated)
-            if (isNowCompleted) {
+            if (isNowCompleted && !alreadyAwardedToday) {
                 awardRewards(quest.difficulty, quest.associatedStat, quest.name)
             }
+            touchActiveDate()
         }
     }
 
@@ -1307,6 +1474,307 @@ class MainScreenViewModel(private val repository: SystemRepository) : ViewModel(
         viewModelScope.launch {
             val runtime = repository.getOsRuntimeStateDirect() ?: OsRuntimeStateEntity()
             repository.upsertOsRuntimeState(runtime.copy(osFirewallEnabled = enabled))
+        }
+    }
+
+    fun toggleShortFormShield(enabled: Boolean) {
+        viewModelScope.launch {
+            val runtime = repository.getOsRuntimeStateDirect() ?: OsRuntimeStateEntity()
+            repository.upsertOsRuntimeState(runtime.copy(shortFormShieldEnabled = enabled))
+        }
+    }
+
+    // --- Phase 3: Adaptive Coach Mode & Self-Service Mission/Projects ---
+    private suspend fun getOrCreateTodayCoach(): AdaptiveCoachEntity {
+        val current = repository.getAdaptiveCoachDirect() ?: AdaptiveCoachEntity()
+        return AdaptiveCoachEngine.normalizeForToday(current, todayStr)
+    }
+
+    private suspend fun touchActiveDate() {
+        val coach = getOrCreateTodayCoach()
+        if (coach.lastActiveDate != todayStr) {
+            repository.upsertAdaptiveCoach(coach.copy(lastActiveDate = todayStr))
+        }
+    }
+
+    fun setSystemMode(mode: SystemMode) {
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            repository.upsertAdaptiveCoach(coach.copy(systemMode = mode.name, lastActiveDate = todayStr))
+            logHistory(
+                date = todayStr,
+                category = "COACH",
+                severity = "INFO",
+                message = "[MODE SWITCHED] Active discipline engine: ${mode.label}."
+            )
+        }
+    }
+
+    fun setEnergyLevel(level: EnergyLevel) {
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            repository.upsertAdaptiveCoach(
+                coach.copy(
+                    energyLevel = level.name,
+                    overwhelmedModeActive = false,
+                    lastActiveDate = todayStr
+                )
+            )
+        }
+    }
+
+    fun toggleOverwhelmedRescue() {
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            repository.upsertAdaptiveCoach(
+                coach.copy(
+                    overwhelmedModeActive = !coach.overwhelmedModeActive,
+                    lastActiveDate = todayStr
+                )
+            )
+        }
+    }
+
+    fun togglePlannedLeisure() {
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            repository.upsertAdaptiveCoach(
+                coach.copy(
+                    plannedLeisureActive = !coach.plannedLeisureActive,
+                    lastActiveDate = todayStr
+                )
+            )
+        }
+    }
+
+    fun incrementPrimaryCounter(delta: Int) {
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            val next = (coach.primaryCounterToday + delta).coerceIn(0, 999)
+            repository.upsertAdaptiveCoach(
+                coach.copy(
+                    primaryCounterToday = next,
+                    primaryCounterDate = todayStr,
+                    lastActiveDate = todayStr
+                )
+            )
+            if (delta > 0 && coach.primaryCounterToday < coach.primaryCounterTarget && next >= coach.primaryCounterTarget) {
+                applyCoreRewardAndNotify(
+                    questName = "${coach.primaryMissionTitle} (${coach.primaryCounterLabel})",
+                    xpReward = 60,
+                    goldReward = 25,
+                    statType = StatType.INT,
+                    statIncrease = 1
+                )
+            }
+        }
+    }
+
+    fun saveTomorrowFirstStep(step: String) {
+        val clean = step.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            repository.upsertAdaptiveCoach(coach.copy(tomorrowFirstStep = clean, lastActiveDate = todayStr))
+        }
+    }
+
+    fun toggleNonNegotiable(slot: String) {
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            val updated = when (slot) {
+                "WAKE" -> coach.copy(nonNegWakeDone = !coach.nonNegWakeDone)
+                "CUTOFF" -> coach.copy(nonNegCutoffDone = !coach.nonNegCutoffDone)
+                "FOCUS" -> coach.copy(nonNegFocusDone = !coach.nonNegFocusDone)
+                else -> coach
+            }.copy(nonNegDate = todayStr, lastActiveDate = todayStr)
+            repository.upsertAdaptiveCoach(updated)
+        }
+    }
+
+    fun updatePrimaryMission(
+        missionTitle: String,
+        counterLabel: String,
+        counterTarget: Int,
+        wakeTargetLabel: String,
+        cutoffTargetLabel: String,
+        jobTitle: String,
+        jobWindowLabel: String
+    ) {
+        val cleanTitle = missionTitle.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            repository.upsertAdaptiveCoach(
+                coach.copy(
+                    primaryMissionTitle = cleanTitle,
+                    primaryCounterLabel = counterLabel.trim().ifBlank { coach.primaryCounterLabel },
+                    primaryCounterTarget = counterTarget.coerceIn(1, 500),
+                    wakeTargetLabel = wakeTargetLabel.trim().ifBlank { coach.wakeTargetLabel },
+                    cutoffTargetLabel = cutoffTargetLabel.trim().ifBlank { coach.cutoffTargetLabel },
+                    jobTitle = jobTitle.trim().ifBlank { coach.jobTitle },
+                    jobWindowLabel = jobWindowLabel.trim().ifBlank { coach.jobWindowLabel },
+                    lastActiveDate = todayStr
+                )
+            )
+            logHistory(
+                date = todayStr,
+                category = "COACH",
+                severity = "INFO",
+                message = "[PRIMARY MISSION UPDATED] $cleanTitle"
+            )
+        }
+    }
+
+    fun createProject(
+        title: String,
+        category: String,
+        rank: String,
+        milestoneTitles: List<String>,
+        setAsActiveMission: Boolean = false
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch {
+            val (xp, gold) = when (rank) {
+                "S-Rank" -> 800 to 350
+                "A-Rank" -> 500 to 220
+                "B-Rank" -> 350 to 150
+                else -> 200 to 90
+            }
+            val projectId = repository.insertProject(
+                ProjectEntity(
+                    title = cleanTitle,
+                    category = category.trim().ifBlank { "General" },
+                    rank = rank,
+                    xpReward = xp,
+                    goldReward = gold,
+                    isCompleted = false,
+                    createdAtMs = System.currentTimeMillis()
+                )
+            ).toInt()
+            val cleanedSteps = milestoneTitles.map { it.trim() }.filter { it.isNotEmpty() }
+            cleanedSteps.forEachIndexed { idx, stepTitle ->
+                repository.insertMilestone(
+                    ProjectMilestoneEntity(
+                        projectId = projectId,
+                        title = stepTitle,
+                        isCompleted = false,
+                        sortOrder = idx
+                    )
+                )
+            }
+            if (setAsActiveMission) {
+                val coach = getOrCreateTodayCoach()
+                repository.upsertAdaptiveCoach(
+                    coach.copy(
+                        primaryMissionTitle = cleanTitle,
+                        activeProjectId = projectId,
+                        tomorrowFirstStep = cleanedSteps.firstOrNull() ?: coach.tomorrowFirstStep,
+                        lastActiveDate = todayStr
+                    )
+                )
+            }
+            logHistory(
+                date = todayStr,
+                category = "PROJECT",
+                severity = "INFO",
+                message = "[PROJECT CREATED] $cleanTitle ($rank, ${cleanedSteps.size} steps)."
+            )
+        }
+    }
+
+    fun updateProject(project: ProjectEntity, title: String, category: String, rank: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repository.updateProject(
+                project.copy(
+                    title = clean,
+                    category = category.trim().ifBlank { project.category },
+                    rank = rank
+                )
+            )
+        }
+    }
+
+    fun deleteProject(project: ProjectEntity) {
+        viewModelScope.launch {
+            repository.deleteMilestonesForProject(project.id)
+            repository.deleteProject(project)
+            val coach = getOrCreateTodayCoach()
+            if (coach.activeProjectId == project.id) {
+                repository.upsertAdaptiveCoach(coach.copy(activeProjectId = null))
+            }
+        }
+    }
+
+    fun setActiveMissionProject(project: ProjectEntity) {
+        viewModelScope.launch {
+            val coach = getOrCreateTodayCoach()
+            val milestones = repository.getMilestonesForProjectDirect(project.id)
+            val nextStep = milestones.firstOrNull { !it.isCompleted }?.title
+            repository.upsertAdaptiveCoach(
+                coach.copy(
+                    primaryMissionTitle = project.title,
+                    activeProjectId = project.id,
+                    tomorrowFirstStep = nextStep ?: coach.tomorrowFirstStep,
+                    lastActiveDate = todayStr
+                )
+            )
+        }
+    }
+
+    fun addMilestone(projectId: Int, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val existing = repository.getMilestonesForProjectDirect(projectId)
+            val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            repository.insertMilestone(
+                ProjectMilestoneEntity(
+                    projectId = projectId,
+                    title = clean,
+                    isCompleted = false,
+                    sortOrder = nextOrder
+                )
+            )
+        }
+    }
+
+    fun updateMilestone(milestone: ProjectMilestoneEntity, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repository.updateMilestone(milestone.copy(title = clean))
+        }
+    }
+
+    fun toggleMilestone(project: ProjectEntity, milestone: ProjectMilestoneEntity) {
+        viewModelScope.launch {
+            val toggled = milestone.copy(isCompleted = !milestone.isCompleted)
+            repository.updateMilestone(toggled)
+            val all = repository.getMilestonesForProjectDirect(project.id)
+            val allDone = all.isNotEmpty() && all.all { it.isCompleted }
+            if (allDone && !project.isCompleted) {
+                repository.updateProject(project.copy(isCompleted = true))
+                applyCoreRewardAndNotify(
+                    questName = "Project Cleared: ${project.title}",
+                    xpReward = project.xpReward,
+                    goldReward = project.goldReward,
+                    statType = StatType.INT,
+                    statIncrease = 2
+                )
+            } else if (!allDone && project.isCompleted) {
+                repository.updateProject(project.copy(isCompleted = false))
+            }
+            touchActiveDate()
+        }
+    }
+
+    fun deleteMilestone(milestone: ProjectMilestoneEntity) {
+        viewModelScope.launch {
+            repository.deleteMilestone(milestone)
         }
     }
 }

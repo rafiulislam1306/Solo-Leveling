@@ -47,8 +47,10 @@ import com.example.sololevelingproductivity.data.IbadahEntity
 import com.example.sololevelingproductivity.data.PenaltyZoneEntity
 import com.example.sololevelingproductivity.data.QuestEntity
 import com.example.sololevelingproductivity.logic.ActiveStatPerks
+import com.example.sololevelingproductivity.logic.AdaptiveCoachEngine
 import com.example.sololevelingproductivity.logic.BiologicalSchedule
 import com.example.sololevelingproductivity.logic.HydrationPlan
+import com.example.sololevelingproductivity.logic.QuestRecurrence
 import com.example.sololevelingproductivity.logic.SurvivalOption
 import com.example.sololevelingproductivity.theme.BorderGray
 import com.example.sololevelingproductivity.theme.SystemCyan
@@ -105,13 +107,15 @@ fun QuestScreen(
     onAddSurvivalSquats: (Int) -> Unit,
     onCompleteSurvival: (SurvivalOption) -> Unit,
     onDeployVitShield: () -> Unit,
-    onAddQuest: (String, QuestDifficulty, Boolean, Int, StatType) -> Unit,
+    onAddQuest: (String, QuestDifficulty, Boolean, Int, StatType, QuestRecurrence) -> Unit,
+    onUpdateQuest: (QuestEntity, String, QuestDifficulty, Boolean, Int, StatType, QuestRecurrence) -> Unit,
     onDeleteQuest: (QuestEntity) -> Unit,
     onToggleQuest: (QuestEntity) -> Unit,
     onIncrementQuest: (QuestEntity, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingQuest by remember { mutableStateOf<QuestEntity?>(null) }
     var showPrayerSettingsDialog by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -234,6 +238,7 @@ fun QuestScreen(
                                 quest = quest,
                                 onToggle = { onToggleQuest(quest) },
                                 onIncrement = { onIncrementQuest(quest, it) },
+                                onEdit = { editingQuest = quest },
                                 onDelete = { onDeleteQuest(quest) }
                             )
                         }
@@ -247,10 +252,22 @@ fun QuestScreen(
 
             if (showAddDialog) {
                 AddQuestDialog(
+                    existingQuest = null,
                     onDismiss = { showAddDialog = false },
-                    onConfirm = { name, difficulty, isCounter, target, stat ->
-                        onAddQuest(name, difficulty, isCounter, target, stat)
+                    onConfirm = { name, difficulty, isCounter, target, stat, recurrence ->
+                        onAddQuest(name, difficulty, isCounter, target, stat, recurrence)
                         showAddDialog = false
+                    }
+                )
+            }
+
+            editingQuest?.let { target ->
+                AddQuestDialog(
+                    existingQuest = target,
+                    onDismiss = { editingQuest = null },
+                    onConfirm = { name, difficulty, isCounter, targetVal, stat, recurrence ->
+                        onUpdateQuest(target, name, difficulty, isCounter, targetVal, stat, recurrence)
+                        editingQuest = null
                     }
                 )
             }
@@ -460,6 +477,7 @@ fun QuestItem(
     quest: QuestEntity,
     onToggle: () -> Unit,
     onIncrement: (Int) -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val difficultyColor = when (quest.difficulty) {
@@ -467,6 +485,7 @@ fun QuestItem(
         QuestDifficulty.MEDIUM -> SystemGold
         QuestDifficulty.HARD -> SystemRed
     }
+    val recurrenceLabel = AdaptiveCoachEngine.parseRecurrence(quest.recurrence).label.uppercase()
 
     SystemCard(glowColor = if (quest.isCompleted) SystemGreen else SystemCyan) {
         Row(
@@ -486,6 +505,12 @@ fun QuestItem(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
+                        text = recurrenceLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SystemGold
+                    )
+                    Text(text = "•", color = TextGray)
+                    Text(
                         text = quest.difficulty.name,
                         style = MaterialTheme.typography.labelSmall,
                         color = difficultyColor
@@ -499,25 +524,45 @@ fun QuestItem(
                 }
             }
 
-            Text(
-                text = "[DELETE]",
-                style = MaterialTheme.typography.labelSmall,
-                color = SystemRed.copy(alpha = 0.7f),
-                modifier = Modifier
-                    .clickable { onDelete() }
-                    .padding(4.dp)
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "[EDIT]",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SystemCyan,
+                    modifier = Modifier
+                        .clickable { onEdit() }
+                        .padding(4.dp)
+                )
+                Text(
+                    text = "[DEL]",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SystemRed.copy(alpha = 0.8f),
+                    modifier = Modifier
+                        .clickable { onDelete() }
+                        .padding(4.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
         if (quest.isCompleted) {
-            Text(
-                text = "STATUS: COMPLETED",
-                style = MaterialTheme.typography.titleLarge,
-                color = SystemGreen,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "STATUS: COMPLETED",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SystemGreen
+                )
+                SystemButton(
+                    text = "UNDO",
+                    onClick = onToggle,
+                    glowColor = BorderGray
+                )
+            }
         } else {
             if (!quest.isCounter) {
                 Row(
@@ -557,18 +602,24 @@ fun QuestItem(
 
 @Composable
 fun AddQuestDialog(
+    existingQuest: QuestEntity?,
     onDismiss: () -> Unit,
-    onConfirm: (String, QuestDifficulty, Boolean, Int, StatType) -> Unit
+    onConfirm: (String, QuestDifficulty, Boolean, Int, StatType, QuestRecurrence) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var difficulty by remember { mutableStateOf(QuestDifficulty.EASY) }
-    var isCounter by remember { mutableStateOf(false) }
-    var targetValue by remember { mutableStateOf("10") }
-    var associatedStat by remember { mutableStateOf(StatType.STR) }
+    var name by remember(existingQuest?.id) { mutableStateOf(existingQuest?.name ?: "") }
+    var difficulty by remember(existingQuest?.id) { mutableStateOf(existingQuest?.difficulty ?: QuestDifficulty.EASY) }
+    var isCounter by remember(existingQuest?.id) { mutableStateOf(existingQuest?.isCounter ?: false) }
+    var targetValue by remember(existingQuest?.id) { mutableStateOf((existingQuest?.targetValue ?: 10).toString()) }
+    var associatedStat by remember(existingQuest?.id) { mutableStateOf(existingQuest?.associatedStat ?: StatType.STR) }
+    var recurrence by remember(existingQuest?.id) {
+        mutableStateOf(
+            existingQuest?.let { AdaptiveCoachEngine.parseRecurrence(it.recurrence) } ?: QuestRecurrence.DAILY
+        )
+    }
 
     SystemDialog(
         onDismissRequest = onDismiss,
-        title = "CREATE QUEST"
+        title = if (existingQuest == null) "CREATE QUEST" else "EDIT QUEST"
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -684,6 +735,25 @@ fun AddQuestDialog(
                 )
             }
 
+            Text("SCHEDULE:", style = MaterialTheme.typography.labelLarge, color = SystemCyan)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                QuestRecurrence.entries.forEach { rec ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = (recurrence == rec),
+                            onClick = { recurrence = rec },
+                            colors = RadioButtonDefaults.colors(selectedColor = SystemCyan, unselectedColor = TextGray)
+                        )
+                        Text(
+                            text = rec.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextWhite,
+                            modifier = Modifier.clickable { recurrence = rec }
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
@@ -695,11 +765,11 @@ fun AddQuestDialog(
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 SystemButton(
-                    text = "CREATE",
+                    text = if (existingQuest == null) "CREATE" else "SAVE",
                     onClick = {
                         val target = targetValue.toIntOrNull() ?: 1
                         if (name.isNotBlank()) {
-                            onConfirm(name, difficulty, isCounter, target, associatedStat)
+                            onConfirm(name, difficulty, isCounter, target, associatedStat, recurrence)
                         }
                     },
                     enabled = name.isNotBlank()

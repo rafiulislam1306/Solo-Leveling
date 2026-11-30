@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckSquare,
   Compass,
+  Plus,
   Settings,
   Shield,
   ShoppingCart,
@@ -23,6 +24,7 @@ import {
   PrayerLocationSettings,
   PrayerName,
   PrimaryMissionConfig,
+  QuestCadence,
   QuestDifficulty,
   RpgShopItemId,
   SkyCondition,
@@ -34,14 +36,17 @@ import {
   UserSettings,
 } from './types/system';
 import {
+  clearCompletedOneTimeQuests,
   completeCheckboxQuest,
   completeQadaDebt,
   createDefaultIbadah,
+  editQuestAction,
   finalizeIbadahDay,
   getHunterRank,
   getLocalDateString,
   incrementCounterQuest,
   purchaseRewardAction,
+  reopenQuestAction,
   togglePrayerInRecord,
 } from './logic/systemEngine';
 import {
@@ -75,11 +80,15 @@ import {
   computeUnlockedTitles,
   countMandatoryCoreProgress,
   createDungeonProject,
+  deleteDungeonFloor,
   deployIronWillCharge,
   finalizeDailyCoreWithPolicy,
   purchaseRpgShopItem,
+  reopenDungeonProject,
   toggleDungeonFloorAction,
   updateConsistencyStreak,
+  updateDungeonFloor,
+  updateDungeonProject,
 } from './logic/systemOsEngine';
 import {
   computeSleepWindowHours,
@@ -126,6 +135,7 @@ import { ProfileCalibrationDialog } from './components/ProfileCalibrationDialog'
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { SystemAwakeningModal } from './components/SystemAwakeningModal';
 import { PauseSpiralModal } from './components/PauseSpiralModal';
+import { QuickCaptureModal, QuickCaptureTab } from './components/QuickCaptureModal';
 import { OsHomeScreen } from './screens/OsHomeScreen';
 import { StatusScreen } from './screens/StatusScreen';
 import { QuestScreen } from './screens/QuestScreen';
@@ -194,6 +204,15 @@ export function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('GENERAL');
   const [manualBriefingOpen, setManualBriefingOpen] = useState<boolean>(false);
   const [showPauseSpiral, setShowPauseSpiral] = useState<boolean>(false);
+  const [quickCapture, setQuickCapture] = useState<{
+    open: boolean;
+    tab: QuickCaptureTab;
+    projectId: string | null;
+  }>({ open: false, tab: 'TASK', projectId: null });
+
+  const openQuickCapture = (tab: QuickCaptureTab = 'TASK', projectId: string | null = null) => {
+    setQuickCapture({ open: true, tab, projectId });
+  };
 
   const openSettingsAt = (tab: SettingsTab = 'GENERAL') => {
     setSettingsInitialTab(tab);
@@ -1370,12 +1389,48 @@ export function App() {
     associatedStat: StatType;
     floorTitles: string[];
     deadlineDate: string | null;
+    setAsPrimaryMission?: boolean;
   }) => {
     const gate = createDungeonProject(params);
+    if (params.setAsPrimaryMission) {
+      gate.isPinned = true;
+    }
     emitFeedback('DUNGEON', 25);
+    setPersisted((prev) => {
+      const nextDungeons = params.setAsPrimaryMission
+        ? [gate, ...prev.dungeons.map((d) => ({ ...d, isPinned: false }))]
+        : [gate, ...prev.dungeons];
+      const nextCoach = params.setAsPrimaryMission
+        ? {
+            ...prev.coach,
+            mission: {
+              ...prev.coach.mission,
+              title: gate.title,
+            },
+          }
+        : prev.coach;
+      return {
+        ...prev,
+        dungeons: nextDungeons,
+        coach: nextCoach,
+      };
+    });
+  };
+
+  const handleUpdateDungeon = (
+    dungeonId: string,
+    patch: {
+      title: string;
+      description: string;
+      rank: HunterTierRank;
+      associatedStat: StatType;
+      deadlineDate: string | null;
+    },
+  ) => {
+    emitFeedback('CLICK', 12);
     setPersisted((prev) => ({
       ...prev,
-      dungeons: [gate, ...prev.dungeons],
+      dungeons: updateDungeonProject(prev.dungeons, dungeonId, patch),
     }));
   };
 
@@ -1408,6 +1463,59 @@ export function App() {
     }));
   };
 
+  const handleUpdateDungeonFloor = (dungeonId: string, floorId: string, newTitle: string) => {
+    emitFeedback('CLICK', 10);
+    setPersisted((prev) => ({
+      ...prev,
+      dungeons: updateDungeonFloor(prev.dungeons, dungeonId, floorId, newTitle),
+    }));
+  };
+
+  const handleDeleteDungeonFloor = (dungeonId: string, floorId: string) => {
+    emitFeedback('CLICK', 10);
+    setPersisted((prev) => ({
+      ...prev,
+      dungeons: deleteDungeonFloor(prev.dungeons, dungeonId, floorId),
+    }));
+  };
+
+  const handleReopenDungeon = (dungeonId: string) => {
+    emitFeedback('CLICK', 12);
+    setPersisted((prev) => ({
+      ...prev,
+      dungeons: reopenDungeonProject(prev.dungeons, dungeonId),
+    }));
+  };
+
+  const handleFocusDungeonAsMission = (dungeon: DungeonProject) => {
+    emitFeedback('QUEST', 18);
+    const nextFloor = dungeon.floors.find((f) => !f.completed);
+    setPersisted((prev) => {
+      const currentPlan =
+        prev.coach.dailyPlansByDate[todayStr] ?? createDefaultDailyCoachPlan(todayStr);
+      return {
+        ...prev,
+        dungeons: prev.dungeons.map((d) => ({
+          ...d,
+          isPinned: d.id === dungeon.id,
+        })),
+        coach: {
+          ...prev.coach,
+          mission: {
+            ...prev.coach.mission,
+            title: dungeon.title,
+          },
+          dailyPlansByDate: {
+            ...prev.coach.dailyPlansByDate,
+            [todayStr]: nextFloor
+              ? { ...currentPlan, morningStep: nextFloor.title }
+              : currentPlan,
+          },
+        },
+      };
+    });
+  };
+
   const handleTogglePinDungeon = (dungeonId: string) => {
     emitFeedback('CLICK', 12);
     setPersisted((prev) => ({
@@ -1423,37 +1531,94 @@ export function App() {
     setPersisted((prev) => ({
       ...prev,
       dungeons: prev.dungeons.filter((d) => d.id !== dungeonId),
+      quests: prev.quests.map((q) => (q.projectId === dungeonId ? { ...q, projectId: null } : q)),
     }));
   };
 
-  // --- Custom Quests Handlers ---
-  const handleAddQuest = (
-    name: string,
-    difficulty: QuestDifficulty,
-    isCounter: boolean,
-    targetValue: number,
-    associatedStat: StatType,
-    cadence: 'DAILY' | 'WEEKLY',
-  ) => {
+  // --- Custom Quests & Tasks Handlers ---
+  const handleAddQuest = (params: {
+    name: string;
+    difficulty: QuestDifficulty;
+    isCounter: boolean;
+    targetValue: number;
+    associatedStat: StatType;
+    cadence: QuestCadence;
+    dueDate: string | null;
+    projectId: string | null;
+  }) => {
+    const cleanName = params.name.trim();
+    if (!cleanName) return;
     emitFeedback('CLICK', 14);
     setPersisted((prev) => ({
       ...prev,
       quests: [
         {
           id: prev.nextQuestId,
-          name,
-          difficulty,
-          isCounter,
-          targetValue: isCounter ? targetValue : 1,
+          name: cleanName,
+          difficulty: params.difficulty,
+          isCounter: params.isCounter,
+          targetValue: params.isCounter ? Math.max(1, params.targetValue) : 1,
           currentValue: 0,
-          associatedStat,
+          associatedStat: params.associatedStat,
           isCompleted: false,
           lastCompletedTimestamp: 0,
-          cadence,
+          cadence: params.cadence,
+          dueDate: params.dueDate,
+          projectId: params.projectId,
+          rewardClaimedPeriod: null,
         },
         ...prev.quests,
       ],
       nextQuestId: prev.nextQuestId + 1,
+    }));
+  };
+
+  const handleQuickAddHomeTask = (title: string) => {
+    handleAddQuest({
+      name: title,
+      difficulty: QuestDifficulty.EASY,
+      isCounter: false,
+      targetValue: 1,
+      associatedStat: StatType.INT,
+      cadence: 'ONCE',
+      dueDate: null,
+      projectId: null,
+    });
+  };
+
+  const handleEditQuest = (
+    questId: number,
+    patch: {
+      name: string;
+      difficulty: QuestDifficulty;
+      isCounter: boolean;
+      targetValue: number;
+      associatedStat: StatType;
+      cadence: QuestCadence;
+      dueDate: string | null;
+      projectId: string | null;
+    },
+  ) => {
+    emitFeedback('CLICK', 12);
+    setPersisted((prev) => ({
+      ...prev,
+      quests: editQuestAction(prev.quests, questId, patch),
+    }));
+  };
+
+  const handleReopenQuest = (questId: number) => {
+    emitFeedback('CLICK', 10);
+    setPersisted((prev) => ({
+      ...prev,
+      quests: reopenQuestAction(prev.quests, questId),
+    }));
+  };
+
+  const handleClearCompletedOneTime = () => {
+    emitFeedback('CLICK', 10);
+    setPersisted((prev) => ({
+      ...prev,
+      quests: clearCompletedOneTimeQuests(prev.quests),
     }));
   };
 
@@ -1742,8 +1907,20 @@ export function App() {
           </div>
         </div>
 
+        {/* Universal + Quick Add Task / Project / Mission CTA */}
+        <div className="mt-4 px-4">
+          <button
+            type="button"
+            onClick={() => openQuickCapture('TASK')}
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#67E8F9]/60 bg-gradient-to-b from-[#22D3EE] to-[#0891B2] px-3.5 py-2.5 text-xs font-bold tracking-wide text-[#041118] shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_16px_rgba(34,211,238,0.2)] transition-all hover:brightness-110 active:scale-[0.98]"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Quick Add Task / Project</span>
+          </button>
+        </div>
+
         {/* Primary 5-Tab Navigation */}
-        <nav aria-label="Primary sections" className="mt-5 flex flex-1 flex-col gap-1 px-3">
+        <nav aria-label="Primary sections" className="mt-4 flex flex-1 flex-col gap-1 px-3">
           {NAV_ITEMS.map(({ tab, label, description, icon: Icon }) => {
             const isSelected = activeTab === tab;
             const isGoldTab = tab === ActiveTab.SHOP;
@@ -1836,6 +2013,14 @@ export function App() {
             </span>
             <button
               type="button"
+              onClick={() => openQuickCapture('TASK')}
+              aria-label="Quick add task or project"
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-[#22D3EE]/55 bg-[#122E40] text-[#67E8F9] transition-colors hover:border-[#22D3EE] hover:text-white"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
               onClick={() => openSettingsAt('GENERAL')}
               aria-label="Open System Settings"
               className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-[#546E88]/35 bg-[#121B26] text-[#CBD5E1] transition-colors hover:text-white"
@@ -1885,6 +2070,7 @@ export function App() {
               managedApps={persisted.managedApps}
               activeAppSessions={persisted.activeAppSessions}
               dungeons={persisted.dungeons}
+              quests={persisted.quests}
               streak={persisted.streak}
               settings={persisted.settings}
               sleepWake={persisted.sleepWake}
@@ -1907,6 +2093,11 @@ export function App() {
               onNavigateTab={setActiveTab}
               onOpenSettings={openSettingsAt}
               onOpenMorningBriefing={() => setManualBriefingOpen(true)}
+              onQuickAddTask={handleQuickAddHomeTask}
+              onToggleQuest={handleToggleQuest}
+              onReopenQuest={handleReopenQuest}
+              onIncrementQuest={handleIncrementQuest}
+              onOpenQuickCapture={openQuickCapture}
               coach={persisted.coach}
               planToday={coachPlanToday}
               dailyCoreByDate={persisted.dailyCoreByDate}
@@ -1943,6 +2134,7 @@ export function App() {
           {activeTab === ActiveTab.QUESTS && (
             <QuestScreen
               quests={persisted.quests}
+              dungeons={persisted.dungeons}
               ibadahToday={ibadahToday}
               prayerTimes={prayerTimes}
               prayerSettings={persisted.prayerSettings}
@@ -1989,6 +2181,9 @@ export function App() {
               onDeployVitShield={handleDeployVitShield}
               onDeployIronWill={handleDeployIronWill}
               onAddQuest={handleAddQuest}
+              onEditQuest={handleEditQuest}
+              onReopenQuest={handleReopenQuest}
+              onClearCompletedOneTime={handleClearCompletedOneTime}
               onDeleteQuest={handleDeleteQuest}
               onToggleQuest={handleToggleQuest}
               onIncrementQuest={handleIncrementQuest}
@@ -1998,11 +2193,19 @@ export function App() {
           {activeTab === ActiveTab.DUNGEONS && (
             <DungeonsScreen
               dungeons={persisted.dungeons}
+              quests={persisted.quests}
+              activeMissionTitle={persisted.coach.mission.title}
               huntersFocusActive={persisted.rpgBuffs.huntersFocusActive}
               onCreateDungeon={handleCreateDungeon}
+              onUpdateDungeon={handleUpdateDungeon}
               onToggleFloor={handleToggleDungeonFloor}
               onAddFloor={handleAddDungeonFloor}
+              onUpdateFloor={handleUpdateDungeonFloor}
+              onDeleteFloor={handleDeleteDungeonFloor}
+              onReopenDungeon={handleReopenDungeon}
               onTogglePin={handleTogglePinDungeon}
+              onFocusAsMission={handleFocusDungeonAsMission}
+              onQuickAddProjectTask={(projectId) => openQuickCapture('TASK', projectId)}
               onDeleteDungeon={handleDeleteDungeon}
               onStartDungeonRaid={(mins, gate) => handleStartDeepRaid(mins, gate)}
             />
@@ -2097,6 +2300,19 @@ export function App() {
             missionTitle={persisted.coach.mission.title}
             onSelectExit={handlePauseSpiralExit}
             onDismiss={() => setShowPauseSpiral(false)}
+          />
+        )}
+
+        {quickCapture.open && (
+          <QuickCaptureModal
+            initialTab={quickCapture.tab}
+            dungeons={persisted.dungeons}
+            mission={persisted.coach.mission}
+            defaultProjectId={quickCapture.projectId}
+            onAddQuest={handleAddQuest}
+            onCreateDungeon={handleCreateDungeon}
+            onUpdateMission={handleUpdateMission}
+            onDismiss={() => setQuickCapture((prev) => ({ ...prev, open: false }))}
           />
         )}
 

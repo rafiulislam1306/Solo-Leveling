@@ -434,6 +434,79 @@ export function addFloorToDungeon(
   });
 }
 
+export function updateDungeonProject(
+  dungeons: DungeonProject[],
+  dungeonId: string,
+  patch: {
+    title: string;
+    description: string;
+    rank: HunterTierRank;
+    associatedStat: StatType;
+    deadlineDate: string | null;
+  },
+): DungeonProject[] {
+  const cleanTitle = patch.title.trim();
+  if (!cleanTitle) return dungeons;
+  return dungeons.map((d) =>
+    d.id === dungeonId
+      ? {
+          ...d,
+          title: cleanTitle,
+          description: patch.description.trim(),
+          rank: patch.rank,
+          associatedStat: patch.associatedStat,
+          deadlineDate: patch.deadlineDate,
+        }
+      : d,
+  );
+}
+
+export function updateDungeonFloor(
+  dungeons: DungeonProject[],
+  dungeonId: string,
+  floorId: string,
+  newTitle: string,
+): DungeonProject[] {
+  const cleanTitle = newTitle.trim();
+  if (!cleanTitle) return dungeons;
+  return dungeons.map((d) => {
+    if (d.id !== dungeonId) return d;
+    return {
+      ...d,
+      floors: d.floors.map((f) => (f.id === floorId ? { ...f, title: cleanTitle } : f)),
+    };
+  });
+}
+
+export function deleteDungeonFloor(
+  dungeons: DungeonProject[],
+  dungeonId: string,
+  floorId: string,
+): DungeonProject[] {
+  return dungeons.map((d) => {
+    if (d.id !== dungeonId || d.isCleared) return d;
+    if (d.floors.length <= 1) return d;
+    return {
+      ...d,
+      floors: d.floors.filter((f) => f.id !== floorId),
+    };
+  });
+}
+
+export function reopenDungeonProject(
+  dungeons: DungeonProject[],
+  dungeonId: string,
+): DungeonProject[] {
+  return dungeons.map((d) => {
+    if (d.id !== dungeonId || !d.isCleared) return d;
+    return {
+      ...d,
+      isCleared: false,
+      clearedAt: null,
+    };
+  });
+}
+
 export function toggleDungeonFloorAction(
   stats: CharacterStats,
   dungeons: DungeonProject[],

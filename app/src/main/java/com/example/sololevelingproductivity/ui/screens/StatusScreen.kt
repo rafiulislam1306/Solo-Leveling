@@ -40,6 +40,7 @@ import com.example.sololevelingproductivity.logic.ActiveStatPerks
 import com.example.sololevelingproductivity.logic.BiologicalSchedule
 import com.example.sololevelingproductivity.logic.ComputedRankAssessment
 import com.example.sololevelingproductivity.logic.HydrationPlan
+import com.example.sololevelingproductivity.logic.SystemMode
 import com.example.sololevelingproductivity.theme.BorderGray
 import com.example.sololevelingproductivity.theme.SystemCyan
 import com.example.sololevelingproductivity.theme.SystemGold
@@ -66,6 +67,8 @@ fun StatusScreen(
     rankAssessment: ComputedRankAssessment,
     perks: ActiveStatPerks,
     historyLog: List<SystemHistoryEntity>,
+    systemMode: SystemMode,
+    onSetSystemMode: (SystemMode) -> Unit,
     onOpenCalibration: () -> Unit,
     onSaveBiomarkers: (Int?, Int?, Int?, Int) -> Unit,
     modifier: Modifier = Modifier
@@ -116,6 +119,46 @@ fun StatusScreen(
                         color = SystemCyan
                     )
                 }
+            }
+        }
+
+        // 1B. Discipline Engine Mode Switcher (Adaptive Coach vs Strict System)
+        SystemCard(
+            glowColor = if (systemMode == SystemMode.ADAPTIVE_COACH) SystemGreen else SystemRed
+        ) {
+            Text(
+                text = "DISCIPLINE ENGINE MODE",
+                style = MaterialTheme.typography.titleMedium,
+                color = if (systemMode == SystemMode.ADAPTIVE_COACH) SystemGreen else SystemRed,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (systemMode == SystemMode.ADAPTIVE_COACH) {
+                    "Adaptive Coach (Active): Zero guilt, Gentle Restart after missed days, energy-adapted sprints, and 2-min quick starts."
+                } else {
+                    "Strict System (Active): Full Solo Leveling Penalty Zone sanctions (-50G, -1 SEN, 3h morning lockout) on missed daily core quests."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = TextGray
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SystemButton(
+                    text = "ADAPTIVE COACH",
+                    onClick = { onSetSystemMode(SystemMode.ADAPTIVE_COACH) },
+                    glowColor = if (systemMode == SystemMode.ADAPTIVE_COACH) SystemGreen else BorderGray,
+                    modifier = Modifier.weight(1f)
+                )
+                SystemButton(
+                    text = "STRICT SYSTEM",
+                    onClick = { onSetSystemMode(SystemMode.STRICT_SYSTEM) },
+                    glowColor = if (systemMode == SystemMode.STRICT_SYSTEM) SystemRed else BorderGray,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 

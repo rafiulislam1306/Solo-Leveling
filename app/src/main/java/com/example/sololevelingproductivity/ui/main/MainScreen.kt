@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
+import com.example.sololevelingproductivity.config.QuestDifficulty
+import com.example.sololevelingproductivity.config.StatType
 import com.example.sololevelingproductivity.data.AppDatabase
 import com.example.sololevelingproductivity.data.HunterProfileEntity
 import com.example.sololevelingproductivity.data.RoomSystemRepository
@@ -50,6 +52,8 @@ import com.example.sololevelingproductivity.launcher.InstalledAppsHelper
 import com.example.sololevelingproductivity.launcher.SleepWakeEngine
 import com.example.sololevelingproductivity.launcher.SystemOsMonitorService
 import com.example.sololevelingproductivity.logic.ActivityLevel
+import com.example.sololevelingproductivity.logic.AdaptiveCoachEngine
+import com.example.sololevelingproductivity.logic.QuestRecurrence
 import com.example.sololevelingproductivity.logic.SurvivalOption
 import com.example.sololevelingproductivity.theme.BorderGray
 import com.example.sololevelingproductivity.theme.SystemBg
@@ -59,11 +63,14 @@ import com.example.sololevelingproductivity.theme.SystemGreen
 import com.example.sololevelingproductivity.theme.SystemRed
 import com.example.sololevelingproductivity.theme.TextGray
 import com.example.sololevelingproductivity.theme.TextWhite
+import com.example.sololevelingproductivity.ui.components.QuickCaptureDialog
+import com.example.sololevelingproductivity.ui.components.QuickCaptureTab
 import com.example.sololevelingproductivity.ui.components.SystemAwakeningDialog
 import com.example.sololevelingproductivity.ui.components.SystemButton
 import com.example.sololevelingproductivity.ui.components.SystemDialog
 import com.example.sololevelingproductivity.ui.components.SystemDivider
 import com.example.sololevelingproductivity.ui.screens.OsLauncherScreen
+import com.example.sololevelingproductivity.ui.screens.ProjectsScreen
 import com.example.sololevelingproductivity.ui.screens.QuestScreen
 import com.example.sololevelingproductivity.ui.screens.ShopScreen
 import com.example.sololevelingproductivity.ui.screens.StatusScreen
@@ -85,6 +92,7 @@ fun MainScreen(
     val state by viewModel.uiState.collectAsState()
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var showManualBriefing by remember { mutableStateOf(false) }
+    var quickCaptureTab by remember { mutableStateOf<QuickCaptureTab?>(null) }
 
     val rescanInstalledApps: () -> Unit = {
         coroutineScope.launch {
@@ -185,6 +193,10 @@ fun MainScreen(
                                         activeSessions = state.activeAppSessions,
                                         sleepToday = state.sleepToday,
                                         osRuntime = state.osRuntime,
+                                        adaptiveCoach = state.adaptiveCoach,
+                                        coachRecommendation = state.coachRecommendation,
+                                        nextProjectStep = state.nextProjectStep,
+                                        quests = state.quests,
                                         onTogglePrayer = { viewModel.togglePrayer(it) },
                                         onQuickHydrate = { viewModel.logHydrationWater(it) },
                                         onStartDeepRaidLock = { viewModel.startGlobalDeepRaidLock(it) },
@@ -200,28 +212,27 @@ fun MainScreen(
                                         onRescanInstalledApps = rescanInstalledApps,
                                         onToggleAutoSleep = { viewModel.toggleAutoSleepDetect(it) },
                                         onToggleOsFirewall = { viewModel.toggleOsFirewall(it) },
+                                        onToggleShortFormShield = { viewModel.toggleShortFormShield(it) },
                                         onOpenMorningBriefing = { showManualBriefing = true },
-                                        modifier = Modifier.padding(16.dp)
-                                    )
-                                }
-                            }
-
-                            ActiveTab.STATUS -> {
-                                state.stats?.let { stats ->
-                                    StatusScreen(
-                                        stats = stats,
-                                        profile = state.profile,
-                                        hydrationPlan = state.hydrationPlan,
-                                        schedule = state.biologicalSchedule,
-                                        isPenaltyLockoutActive = state.isPenaltyLockoutActive,
-                                        biomarkers = state.biomarkers,
-                                        rankAssessment = state.rankAssessment,
-                                        perks = state.perks,
-                                        historyLog = state.historyLog,
-                                        onOpenCalibration = { showCalibrationDialog = true },
-                                        onSaveBiomarkers = { rhr, vo2, plank, focus ->
-                                            viewModel.saveBiomarkers(rhr, vo2, plank, focus)
+                                        onOpenQuickAdd = { quickCaptureTab = it },
+                                        onSetEnergyLevel = { viewModel.setEnergyLevel(it) },
+                                        onToggleOverwhelmed = { viewModel.toggleOverwhelmedRescue() },
+                                        onTogglePlannedLeisure = { viewModel.togglePlannedLeisure() },
+                                        onIncrementPrimaryCounter = { viewModel.incrementPrimaryCounter(it) },
+                                        onSaveTomorrowFirstStep = { viewModel.saveTomorrowFirstStep(it) },
+                                        onToggleNonNegotiable = { viewModel.toggleNonNegotiable(it) },
+                                        onQuickAddTask = { title ->
+                                            viewModel.addQuest(
+                                                name = title,
+                                                difficulty = QuestDifficulty.MEDIUM,
+                                                isCounter = false,
+                                                targetValue = 1,
+                                                associatedStat = StatType.INT,
+                                                recurrence = QuestRecurrence.ONE_TIME
+                                            )
                                         },
+                                        onToggleQuest = { viewModel.toggleQuest(it) },
+                                        onOpenProjects = { viewModel.selectTab(ActiveTab.PROJECTS) },
                                         modifier = Modifier.padding(16.dp)
                                     )
                                 }
@@ -268,8 +279,11 @@ fun MainScreen(
                                     onAddSurvivalSquats = { viewModel.addSurvivalSquats(it) },
                                     onCompleteSurvival = { viewModel.completeSurvivalQuest(it) },
                                     onDeployVitShield = { viewModel.deployVitStreakShield() },
-                                    onAddQuest = { name, diff, isCounter, target, stat ->
-                                        viewModel.addQuest(name, diff, isCounter, target, stat)
+                                    onAddQuest = { name, diff, isCounter, target, stat, rec ->
+                                        viewModel.addQuest(name, diff, isCounter, target, stat, rec)
+                                    },
+                                    onUpdateQuest = { q, name, diff, isCounter, target, stat, rec ->
+                                        viewModel.updateQuestDetails(q, name, diff, isCounter, target, stat, rec)
                                     },
                                     onDeleteQuest = { viewModel.deleteQuest(it) },
                                     onToggleQuest = { viewModel.toggleQuest(it) },
@@ -278,6 +292,48 @@ fun MainScreen(
                                     },
                                     modifier = Modifier.padding(16.dp)
                                 )
+                            }
+
+                            ActiveTab.PROJECTS -> {
+                                ProjectsScreen(
+                                    projects = state.projects,
+                                    milestones = state.projectMilestones,
+                                    activeProjectId = state.adaptiveCoach.activeProjectId,
+                                    onOpenNewProject = { quickCaptureTab = QuickCaptureTab.PROJECT },
+                                    onUpdateProject = { p, title, cat, rank ->
+                                        viewModel.updateProject(p, title, cat, rank)
+                                    },
+                                    onDeleteProject = { viewModel.deleteProject(it) },
+                                    onSetActiveMission = { viewModel.setActiveMissionProject(it) },
+                                    onAddMilestone = { projId, title -> viewModel.addMilestone(projId, title) },
+                                    onUpdateMilestone = { step, title -> viewModel.updateMilestone(step, title) },
+                                    onToggleMilestone = { proj, step -> viewModel.toggleMilestone(proj, step) },
+                                    onDeleteMilestone = { viewModel.deleteMilestone(it) },
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+
+                            ActiveTab.STATUS -> {
+                                state.stats?.let { stats ->
+                                    StatusScreen(
+                                        stats = stats,
+                                        profile = state.profile,
+                                        hydrationPlan = state.hydrationPlan,
+                                        schedule = state.biologicalSchedule,
+                                        isPenaltyLockoutActive = state.isPenaltyLockoutActive,
+                                        biomarkers = state.biomarkers,
+                                        rankAssessment = state.rankAssessment,
+                                        perks = state.perks,
+                                        historyLog = state.historyLog,
+                                        systemMode = AdaptiveCoachEngine.parseMode(state.adaptiveCoach.systemMode),
+                                        onSetSystemMode = { viewModel.setSystemMode(it) },
+                                        onOpenCalibration = { showCalibrationDialog = true },
+                                        onSaveBiomarkers = { rhr, vo2, plank, focus ->
+                                            viewModel.saveBiomarkers(rhr, vo2, plank, focus)
+                                        },
+                                        modifier = Modifier.padding(16.dp)
+                                    )
+                                }
                             }
 
                             ActiveTab.SHOP -> {
@@ -370,6 +426,33 @@ fun MainScreen(
                     onDismiss = {
                         viewModel.acknowledgeMorningBriefing()
                         showManualBriefing = false
+                    }
+                )
+            }
+
+            // Self-Service Quick Capture Dialog (Task / Project / Primary Mission)
+            quickCaptureTab?.let { initialTab ->
+                QuickCaptureDialog(
+                    initialTab = initialTab,
+                    coach = state.adaptiveCoach,
+                    projects = state.projects,
+                    onDismiss = { quickCaptureTab = null },
+                    onCreateTask = { title, diff, isCounter, target, stat, rec, projId ->
+                        viewModel.addQuest(title, diff, isCounter, target, stat, rec, projId)
+                    },
+                    onCreateProject = { title, cat, rank, steps, setAsMission ->
+                        viewModel.createProject(title, cat, rank, steps, setAsMission)
+                    },
+                    onSaveMission = { title, counterLabel, counterTarget, wake, cutoff, job, hours ->
+                        viewModel.updatePrimaryMission(
+                            missionTitle = title,
+                            counterLabel = counterLabel,
+                            counterTarget = counterTarget,
+                            wakeTargetLabel = wake,
+                            cutoffTargetLabel = cutoff,
+                            jobTitle = job,
+                            jobWindowLabel = hours
+                        )
                     }
                 )
             }
@@ -628,12 +711,12 @@ fun SystemBottomNavigation(
                         shape = RoundedCornerShape(8.dp)
                     )
                     .clickable { onTabSelected(tab) }
-                    .padding(vertical = 11.dp, horizontal = 4.dp),
+                    .padding(vertical = 11.dp, horizontal = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = tab.name,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = tab.label,
+                    style = MaterialTheme.typography.labelSmall,
                     color = if (isSelected) accent else TextGray,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
